@@ -1,4 +1,4 @@
-#include "lib/media/CallMediaEngine.h"
+#include "lib/media/MediaEngine.h"
 
 #include <gtest/gtest.h>
 
@@ -8,12 +8,12 @@ namespace {
 // M5 (final-review): SetSkipDeviceOpenForTest(true) must short-circuit OpenAudioDevices()
 // before it ever touches VoiceProcessingIo::Open() or an SDL device (constructed here in
 // capabilities/calls/src/lib/media/tests because pp_lib_media — and so pp_browser_media_test — already
-// links CallMediaEngine.cpp; no real mic/speaker is opened).
-TEST(CallMediaEngineHealthTest, SkipDeviceOpenReportsNoAudioIo) {
-  CallMediaEngine engine;
+// links MediaEngine.cpp; no real mic/speaker is opened).
+TEST(MediaEngineHealthTest, SkipDeviceOpenReportsNoAudioIo) {
+  MediaEngine engine;
   engine.SetSkipDeviceOpenForTest(true);
 
-  auto started = engine.StartSfu("skip-device-open-test-call", [](const CallMediaEngine::SfuPacket&) {});
+  auto started = engine.StartSfu("skip-device-open-test-call", [](const MediaEngine::SfuPacket&) {});
   ASSERT_TRUE(started) << (started ? "" : started.error().message);
 
   const auto health = engine.HealthSnapshot();

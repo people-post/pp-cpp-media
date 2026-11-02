@@ -1853,7 +1853,7 @@ std::unique_ptr<IVideoCodec> CreateOsVideoCodec() {
   if (!codec->CapsHasEncoder() && !codec->CapsHasDecoder()) {
     return MakeUnavailableVideoCodec("VA-API H264 EncSlice/VLD unavailable");
   }
-  // Pre-mark decoder availability so CallMediaEngine can ConfigureDecoder when
+  // Pre-mark decoder availability so MediaEngine can ConfigureDecoder when
   // remote bitstream arrives; encoder remains unconfigured until Camera on.
   if (codec->CapsHasDecoder()) {
     (void)codec->ConfigureDecoder();

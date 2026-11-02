@@ -62,7 +62,7 @@ int32_t EstimateBitrateBps(int width, int height, int fps) {
 }
 
 logging::Logger& DecoderLog() {
-  static logging::Logger logger = logging::getLogger("CallMediaEngine.AndroidDecoder");
+  static logging::Logger logger = logging::getLogger("MediaEngine.AndroidDecoder");
   return logger;
 }
 

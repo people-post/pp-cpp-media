@@ -1,4 +1,4 @@
-#include "lib/media/CallMediaEngine.h"
+#include "lib/media/MediaEngine.h"
 #include "mesh/types/MediaChannel.h"
 #include "lib/media/DecodeStallPolicy.h"
 #include "lib/media/IVideoCodec.h"
@@ -19,7 +19,7 @@
 namespace pbr {
 namespace {
 
-using Spec = CallMediaEngine::SessionSpec;
+using Spec = MediaEngine::SessionSpec;
 
 /** One real 20 ms Opus frame (silence) so inbound decode paths run. */
 std::vector<uint8_t> OpusSilenceFrame() {
@@ -50,11 +50,11 @@ protected:
   void SetUp() override { engine_.SetSkipDeviceOpenForTest(true); }
   void TearDown() override { engine_.Stop(); }
 
-  CallMediaEngine::SfuSendFn CountingSend() {
-    return [this](const CallMediaEngine::SfuPacket&) { sent_.fetch_add(1); };
+  MediaEngine::SfuSendFn CountingSend() {
+    return [this](const MediaEngine::SfuPacket&) { sent_.fetch_add(1); };
   }
   void Deliver(uint32_t stream_id, uint32_t seq) {
-    CallMediaEngine::SfuPacket pkt;
+    MediaEngine::SfuPacket pkt;
     pkt.stream_id = stream_id;
     pkt.channel_id = mesh::kMediaChannelAudio;
     pkt.seq = seq;
@@ -62,7 +62,7 @@ protected:
     engine_.OnSfuPacket(pkt);
   }
 
-  CallMediaEngine engine_;
+  MediaEngine engine_;
   std::atomic<int> sent_{0};
   std::vector<uint8_t> frame_ = OpusSilenceFrame();
 };
@@ -91,14 +91,14 @@ TEST_F(MediaSessionSpecTest, PlaybackOnlyReceivesAndNeverSends) {
 TEST_F(MediaSessionSpecTest, RemoteAudioTracksAreCapped) {
   ASSERT_TRUE(engine_.Start("session:view", Spec::PlaybackOnly(), {}));
   // stream 1 is the id-less 1:1 path and always dropped; start at 2.
-  for (uint32_t stream = 2; stream <= CallMediaEngine::kMaxRemoteAudioTracks + 13; ++stream) {
+  for (uint32_t stream = 2; stream <= MediaEngine::kMaxRemoteAudioTracks + 13; ++stream) {
     Deliver(stream, 1);
   }
-  EXPECT_EQ(engine_.HealthSnapshot().stream_count, CallMediaEngine::kMaxRemoteAudioTracks);
+  EXPECT_EQ(engine_.HealthSnapshot().stream_count, MediaEngine::kMaxRemoteAudioTracks);
   const uint64_t before = engine_.HealthSnapshot().rx_audio_frames;
   Deliver(2, 2);
   EXPECT_EQ(engine_.HealthSnapshot().rx_audio_frames, before + 1) << "an existing track still receives";
-  Deliver(CallMediaEngine::kMaxRemoteAudioTracks + 100, 1);
+  Deliver(MediaEngine::kMaxRemoteAudioTracks + 100, 1);
   EXPECT_EQ(engine_.HealthSnapshot().rx_audio_frames, before + 1) << "a dropped stream is not counted";
 }
 
@@ -175,7 +175,7 @@ private:
 TEST_F(MediaSessionSpecTest, EachCallDecodesPeerVideoWithAFreshDecoder) {
   auto configured = std::make_shared<std::atomic<int>>(0);
   engine_.SetVideoCodecFactoryForTest([configured] { return std::make_unique<CountingDecoder>(configured); });
-  CallMediaEngine::SfuPacket video;
+  MediaEngine::SfuPacket video;
   video.stream_id = 7;
   video.channel_id = mesh::VideoChannel(mesh::kDefaultVideoLevel);
   video.payload = {0, 0, 0, 1, 0x65, 0x88};
@@ -217,7 +217,7 @@ TEST_F(MediaSessionSpecTest, RemoteVideoIsLiveOnlyWhileFramesArrive) {
   ASSERT_TRUE(engine_.StartSfu("call:live", CountingSend()));
   EXPECT_FALSE(engine_.IsRemoteVideoLive(500)) << "no frame yet";
 
-  CallMediaEngine::SfuPacket video;
+  MediaEngine::SfuPacket video;
   video.stream_id = 7;
   video.channel_id = mesh::VideoChannel(mesh::kDefaultVideoLevel);
   video.payload = {0, 0, 0, 1, 0x65, 0x88};
@@ -276,7 +276,7 @@ protected:
     ASSERT_TRUE(engine_.StartSfu("call:decode", CountingSend()));
   }
   void DeliverVideo(int count) {
-    CallMediaEngine::SfuPacket video;
+    MediaEngine::SfuPacket video;
     video.stream_id = 7;
     video.channel_id = mesh::VideoChannel(mesh::kDefaultVideoLevel);
     video.payload = {0, 0, 0, 1, 0x41, 0x9a};
@@ -364,7 +364,7 @@ TEST_F(MediaSessionSpecTest, StopDoesNotWaitForADecoderTeardown) {
   auto gate = std::make_shared<WedgedDecoder::Gate>();
   engine_.SetVideoCodecFactoryForTest([gate] { return std::make_unique<WedgedDecoder>(gate); });
   ASSERT_TRUE(engine_.StartSfu("call:wedged", CountingSend()));
-  CallMediaEngine::SfuPacket video;
+  MediaEngine::SfuPacket video;
   video.stream_id = 7;
   video.channel_id = mesh::VideoChannel(mesh::kDefaultVideoLevel);
   video.payload = {0, 0, 0, 1, 0x65, 0x88};

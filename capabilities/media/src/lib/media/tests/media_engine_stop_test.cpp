@@ -1,4 +1,4 @@
-#include "lib/media/CallMediaEngine.h"
+#include "lib/media/MediaEngine.h"
 #include "lib/media/MediaDeviceArbiter.h"
 
 #include <gtest/gtest.h>
@@ -71,14 +71,14 @@ bool WaitFor(const std::function<bool()>& done, std::chrono::milliseconds budget
 
 // B125 / L016: a hardware codec's slow teardown (~1 s on phones) never holds the caller of Stop or a
 // getter: Stop returns at once, and the codec is destroyed on its own thread (GuardedVideoCodec).
-TEST(CallMediaEngineStopTest, SlowTeardownHoldsNeitherStopNorGetters) {
+TEST(MediaEngineStopTest, SlowTeardownHoldsNeitherStopNorGetters) {
   std::atomic<int> codecs_made{0};
   MediaDeviceArbiter devices(std::make_unique<StubBackend>());
-  CallMediaEngine engine(devices);
+  MediaEngine engine(devices);
   engine.SetVideoCodecFactoryForTest(
       [&codecs_made]() -> std::unique_ptr<IVideoCodec> { return std::make_unique<SlowTeardownCodec>(codecs_made); });
 
-  auto started = engine.StartSfu("slow-teardown-call", [](const CallMediaEngine::SfuPacket&) {});
+  auto started = engine.StartSfu("slow-teardown-call", [](const MediaEngine::SfuPacket&) {});
   ASSERT_TRUE(started) << (started ? "" : started.error().message);
   auto camera = engine.SetCameraEnabled(true, 0);
   ASSERT_TRUE(camera) << (camera ? "" : camera.error().message);

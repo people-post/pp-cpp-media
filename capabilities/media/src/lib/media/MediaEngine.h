@@ -1,10 +1,10 @@
 #pragma once
 
-#include "lib/media/CallMediaAdaptation.h"
 #include "lib/media/GuardedVideoCodec.h"
 #include "lib/media/IVideoCodec.h"
 #include "lib/media/MediaDeviceArbiter.h"
-#include "common/media/CallMediaHealth.h"
+#include "common/media_engine/MediaEngineHealth.h"
+#include "common/media_engine/MediaTargets.h"
 #include "common/Error.h"
 #include "common/Module.h"
 
@@ -30,7 +30,7 @@ namespace pbr {
  * layers L016). So no caller — the calls owner above all — ever waits on a device or a hardware
  * codec here, and a stuck one holds only the session that used it.
  */
-class CallMediaEngine : public Module {
+class MediaEngine : public Module {
 public:
   struct VideoTileFrame {
     int width = 0;
@@ -53,10 +53,10 @@ public:
   };
 
   /** Audio devices from `MediaDeviceArbiter::Default()`. */
-  CallMediaEngine();
+  MediaEngine();
   /** Audio devices from `devices` (must outlive the engine). */
-  explicit CallMediaEngine(MediaDeviceArbiter& devices);
-  ~CallMediaEngine() override;
+  explicit MediaEngine(MediaDeviceArbiter& devices);
+  ~MediaEngine() override;
 
   void SetOnStateChanged(StateChangedFn callback);
   void SetHardwareLimits(const HardwareLimits& limits);
@@ -132,15 +132,15 @@ public:
    */
   void RequestAudioDeviceReopen();
 
-  /** Apply V024 producer decision (camera gate + Opus target bps). */
-  void ApplyAdaptation(const CallAdaptationDecision& decision);
+  /** What to send at, from the feature's adaptation policy (calls: V024): the camera gate and bitrates. */
+  void ApplyTargets(const MediaTargets& targets);
 
   /** 0..1 receiver/path pressure for adaptation (V032). */
   double PathPressure() const;
   /** Hop/send path observed a drop — raises pressure (V032). */
   void NoteOutboundDrop();
   /** Snapshot for chrome / logs (V032 instrumentation). */
-  CallMediaEngineHealth HealthSnapshot() const;
+  MediaEngineHealth HealthSnapshot() const;
 
   /**
    * Request the camera on / off (best-effort: never kills voice, V019). Call on the UI thread (reads display rotation). Enabling is
@@ -200,10 +200,9 @@ public:
    */
   void RefreshRemoteVideoHealth();
   bool VideoEncoderAvailable() const;
-  /** Probe V024 with camera wanted using last hop A↑ (1:1 unbounded). */
-  bool CameraPathAllowsVideo() const;
-  /** Last hop quote A↑ (0 = unknown / 1:1 unbounded). */
+  /** The uplink the path last quoted per user (A↑; 0 = unknown / unbounded), for the feature's policy. */
   void NoteUplinkBudget(int64_t per_user_up_bps);
+  int64_t UplinkBudget() const;
   /** Force next encoded AU to be an IDR (SoftMigrate / call_video_refresh). */
   void RequestVideoKeyframe();
   /**

@@ -1,11 +1,10 @@
-#include "lib/media/CallMediaEngine.h"
+#include "lib/media/MediaEngine.h"
 
 #include "mesh/types/MediaChannel.h"
 #include "lib/media/VideoLevelProfile.h"
 
 #include "lib/media/CallAudioSession.h"
 #include "lib/media/CallMediaPlayout.h"
-#include "lib/media/CallRingtone.h"
 #include "lib/media/CameraCaptureOrientation.h"
 #include "lib/media/CaptureStarvePolicy.h"
 #include "lib/media/DecodeStallPolicy.h"
@@ -78,9 +77,9 @@ constexpr int kMaxLockWaitWarns = 10;
 /** A Stop() step (thread join, decoder hand-off, audio teardown) longer than this is a WARN (B128). */
 constexpr int64_t kSlowStopStepMs = 500;
 
-/** For Impl, which is not the Module (same channel as CallMediaEngine::log()). */
+/** For Impl, which is not the Module (same channel as MediaEngine::log()). */
 logging::Logger& EngineLog() {
-  static logging::Logger log = logging::getLogger("CallMediaEngine");
+  static logging::Logger log = logging::getLogger("MediaEngine");
   return log;
 }
 
@@ -198,7 +197,7 @@ void JoinThreadWatched(std::thread& thread, const char* context, const char* nam
  * What outlives one media session: the engine's settings and its device source. Each session holds
  * it, so a retired session cleaning up on its own thread keeps it alive.
  */
-struct CallMediaEngine::Shared {
+struct MediaEngine::Shared {
   std::mutex mu;
   /** Under `mu`; a retired session never calls it. */
   StateChangedFn on_state_changed;
@@ -214,7 +213,7 @@ struct CallMediaEngine::Shared {
   HardwareLimits limits;
   std::atomic<int64_t> last_uplink_bps{0};
   std::atomic<int64_t> adaptation_target_video_bps{0};
-  std::atomic<int64_t> adaptation_target_audio_bps{CallMediaAdaptation::kComfortAudioBps};
+  std::atomic<int64_t> adaptation_target_audio_bps{MediaTargets::kDefaultAudioBps};
   /** The level outgoing video is sent at (docs/contracts/MEDIA_CHANNELS.md). */
   std::atomic<uint8_t> video_level{mesh::kDefaultVideoLevel};
   /** Set by SetVideoLevel: the level's profile sizes the encode and sets its bitrate (broadcast). */
@@ -227,7 +226,7 @@ struct CallMediaEngine::Shared {
 };
 
 /** Sessions that retired and still clean up (join their threads, release devices) on their own threads. */
-struct CallMediaEngine::Retirements {
+struct MediaEngine::Retirements {
   std::mutex mu;
   std::condition_variable cv;
   size_t running = 0;
@@ -246,7 +245,7 @@ uint64_t g_audio_session_gen = 0;
 
 } // namespace
 
-struct CallMediaEngine::Impl {
+struct MediaEngine::Impl {
   explicit Impl(std::shared_ptr<Shared> settings)
       : shared(std::move(settings)),
         last_uplink_bps(shared->last_uplink_bps),
@@ -743,8 +742,8 @@ struct CallMediaEngine::Impl {
       }
       return;
     }
-    SDL_Log("CallMediaEngine: %s join still live after %lldms — detaching (process exit must follow)",
-            name, static_cast<long long>(budget.count()));
+    SDL_Log("MediaEngine: %s join still live after %lldms — detaching (process exit must follow)", name,
+            static_cast<long long>(budget.count()));
     waiter.detach();
   }
 
@@ -863,7 +862,7 @@ struct CallMediaEngine::Impl {
             if (out) {
               const int queued = out->Queued();
               (void)out->WithVoiceProcessing([&](IVoiceProcessing& vp) {
-                SDL_Log("CallMediaEngine: vpio_diag tick_gap_max_ms=%lld queued_bytes=%d %s",
+                SDL_Log("MediaEngine: vpio_diag tick_gap_max_ms=%lld queued_bytes=%d %s",
                         static_cast<long long>(tick_gap_max_ms), queued, vp.TakeDiag().c_str());
               });
             }
@@ -954,12 +953,11 @@ struct CallMediaEngine::Impl {
     if (it != audio_tracks.end() && it->second) {
       return it->second.get();
     }
-    if (audio_tracks.size() >= CallMediaEngine::kMaxRemoteAudioTracks) {
+    if (audio_tracks.size() >= MediaEngine::kMaxRemoteAudioTracks) {
       if (!audio_track_cap_logged) {
         audio_track_cap_logged = true;
-        EngineLog().warning << "remote audio stream " << stream_id << " dropped: already "
-                            << audio_tracks.size() << " tracks (cap " << CallMediaEngine::kMaxRemoteAudioTracks
-                            << ")";
+        EngineLog().warning << "remote audio stream " << stream_id << " dropped: already " << audio_tracks.size()
+                            << " tracks (cap " << MediaEngine::kMaxRemoteAudioTracks << ")";
       }
       return nullptr;
     }
@@ -987,7 +985,7 @@ struct CallMediaEngine::Impl {
     request.still_wanted = [this]() { return capture_running.load(std::memory_order_acquire); };
     auto lease = DeviceArbiter().AcquireAudio(request);
     if (!lease) {
-      SDL_Log("CallMediaEngine: %s refused: %s", MediaDeviceKindName(kind), lease.error().message.c_str());
+      SDL_Log("MediaEngine: %s refused: %s", MediaDeviceKindName(kind), lease.error().message.c_str());
       return nullptr;
     }
     return std::move(*lease);
@@ -1021,7 +1019,7 @@ struct CallMediaEngine::Impl {
       // VoIP audio session only when the mic is ours (a playback-only viewer is not a call).
       // Re-asserted on reopen too: Android route changes can drop MODE_IN_COMMUNICATION.
       // A caller ringback that activated the session may still release it: let it finish first.
-      CallRingtone::WaitUntilRingbackSessionReleased();
+      CallAudioSession::WaitUntilToneHoldsReleased();
       if (!capture_running.load(std::memory_order_acquire)) {
         return Error("call media stopped");
       }
@@ -1057,7 +1055,7 @@ struct CallMediaEngine::Impl {
     }
     if (speaker && !speaker->HasDevice()) {
       // Headless CI / no default device: still run silence TX (same as no-capture path).
-      SDL_Log("CallMediaEngine: no playback device — RX muted; capture/silence TX still active: %s",
+      SDL_Log("MediaEngine: no playback device — RX muted; capture/silence TX still active: %s",
               speaker->OpenError().c_str());
     }
     std::lock_guard lock(mutex);
@@ -1140,9 +1138,9 @@ struct CallMediaEngine::Impl {
       // AcceptInvite can finish signaling without freezing UI or libp2p.
       capture_stage.Set(MediaThreadStage::OpenDevices);
       if (auto audio = EnsureAudioLeases(/*reopen=*/false); !audio) {
-        SDL_Log("CallMediaEngine: audio devices: %s", audio.error().message.c_str());
+        SDL_Log("MediaEngine: audio devices: %s", audio.error().message.c_str());
       } else if (!capture_available) {
-        SDL_Log("CallMediaEngine: started without capture device — sending silence; playback still active");
+        SDL_Log("MediaEngine: started without capture device — sending silence; playback still active");
       }
       if (!capture_running.load()) {
         capture_stage.Set(MediaThreadStage::Exiting);
@@ -1154,7 +1152,7 @@ struct CallMediaEngine::Impl {
       pending.reserve(static_cast<size_t>(kFrameSamples) * 2);
       std::vector<unsigned char> opus_buf(4000);
       int64_t last_capture_pcm_ms = util::NowUnixMs();
-      // Opus encoders are not thread-safe: bitrate changes (ApplyAdaptation, any thread) are
+      // Opus encoders are not thread-safe: bitrate changes (ApplyTargets, any thread) are
       // applied here, on the thread that encodes, right before the next frame.
       OpusEncoder* bitrate_enc = nullptr;
       int64_t applied_audio_bps = 0;
@@ -1172,14 +1170,14 @@ struct CallMediaEngine::Impl {
             last_audio_retry_ms = now;
             // All of it again (not just the missing half), so a duplex call can get its voice pair.
             pending.clear();
-            SDL_Log("CallMediaEngine: audio devices free again — taking them");
+            SDL_Log("MediaEngine: audio devices free again — taking them");
             capture_stage.Set(MediaThreadStage::OpenDevices);
             {
               std::lock_guard lock(mutex);
               CloseAudioDevicesLocked();
             }
             if (auto audio = EnsureAudioLeases(/*reopen=*/false); !audio) {
-              SDL_Log("CallMediaEngine: audio devices: %s", audio.error().message.c_str());
+              SDL_Log("MediaEngine: audio devices: %s", audio.error().message.c_str());
             }
             last_capture_pcm_ms = util::NowUnixMs();
             capture_opened_ms = last_capture_pcm_ms;
@@ -1191,12 +1189,12 @@ struct CallMediaEngine::Impl {
           // Android speakerphone / SoftMigrate can leave AudioRecord feeding zeros until reopen.
           // Android settle (Moto safety ramp) is the backend's ReopenSettle, on the device thread.
           pending.clear();
-          SDL_Log("CallMediaEngine: reopening audio devices (speaker route / SoftMigrate)");
+          SDL_Log("MediaEngine: reopening audio devices (speaker route / SoftMigrate)");
           capture_stage.Set(MediaThreadStage::OpenDevices);
           if (auto audio = EnsureAudioLeases(/*reopen=*/true); !audio) {
-            SDL_Log("CallMediaEngine: audio reopen failed: %s", audio.error().message.c_str());
+            SDL_Log("MediaEngine: audio reopen failed: %s", audio.error().message.c_str());
           } else if (!capture_available) {
-            SDL_Log("CallMediaEngine: audio reopen — no capture device; sending silence");
+            SDL_Log("MediaEngine: audio reopen — no capture device; sending silence");
           }
           last_capture_pcm_ms = util::NowUnixMs();
           capture_opened_ms = last_capture_pcm_ms;
@@ -1206,7 +1204,7 @@ struct CallMediaEngine::Impl {
         const bool vpio_on = capture_available && mic_lease &&
                              mic_lease->WithVoiceProcessing([&](IVoiceProcessing& vp) { device_changed = vp.TakeDeviceChanged(); });
         if (device_changed) {
-          SDL_Log("CallMediaEngine: default audio device changed — reopening voice processing");
+          SDL_Log("MediaEngine: default audio device changed — reopening voice processing");
           audio_reopen_requested.store(true, std::memory_order_release);
           continue;
         }
@@ -1259,14 +1257,14 @@ struct CallMediaEngine::Impl {
               const int64_t reopen_after_ms = CaptureStarvePolicy::ReopenAfterMs(vpio_on, now - capture_opened_ms);
               if (now - last_capture_pcm_ms >= reopen_after_ms && now - last_capture_starve_reopen_ms > 2000) {
                 last_capture_starve_reopen_ms = now;
-                SDL_Log("CallMediaEngine: capture starved %lldms — requesting reopen",
+                SDL_Log("MediaEngine: capture starved %lldms — requesting reopen",
                         static_cast<long long>(now - last_capture_pcm_ms));
                 audio_reopen_requested.store(true, std::memory_order_release);
                 // I3: persistent voice-processing capture starvation (not just a starved SDL
                 // device) falls back to SDL for the rest of this call after 3 reopens in a row.
                 if (vpio_on && ++vpio_starve_reopens >= CaptureStarvePolicy::kVoiceMaxReopens) {
                   vpio_disabled_for_call.store(true, std::memory_order_release);
-                  SDL_Log("CallMediaEngine: vpio capture starved 3x — using SDL for this call");
+                  SDL_Log("MediaEngine: vpio capture starved 3x — using SDL for this call");
                 }
               }
               std::fill(pcm.begin(), pcm.end(), int16_t{0});
@@ -1297,7 +1295,7 @@ struct CallMediaEngine::Impl {
                 const int64_t now_ms = util::NowUnixMs();
                 if (now_ms - last_denoise_log_ms >= 5000) {
                   last_denoise_log_ms = now_ms;
-                  SDL_Log("CallMediaEngine: noise_floor_dbfs=%.1f", denoise.last_noise_floor_dbfs());
+                  SDL_Log("MediaEngine: noise_floor_dbfs=%.1f", denoise.last_noise_floor_dbfs());
                 }
               }
 #endif
@@ -1407,7 +1405,7 @@ struct CallMediaEngine::Impl {
       camera_enabled.store(false, std::memory_order_relaxed);
       camera_prefer_front.store(true, std::memory_order_relaxed);  // a failed facing is not asked for again
       NoteCameraFailure(lease.error().message);
-      SDL_Log("CallMediaEngine: camera: %s", lease.error().message.c_str());
+      SDL_Log("MediaEngine: camera: %s", lease.error().message.c_str());
       return nullptr;
     }
     if (!camera_enabled.load(std::memory_order_relaxed)) {
@@ -1427,12 +1425,12 @@ struct CallMediaEngine::Impl {
       return;
     }
     if (auto cfg = video_codec->ConfigureEncoder(geometry.encode_width, geometry.encode_height, kVideoFps); !cfg) {
-      SDL_Log("CallMediaEngine: video encode unavailable: %s — local preview may still work; voice continues",
+      SDL_Log("MediaEngine: video encode unavailable: %s — local preview may still work; voice continues",
               cfg.error().message.c_str());
     }
   }
 
-  /** Video thread only: bitrate changes (ApplyAdaptation, any thread) land right before an encode. */
+  /** Video thread only: bitrate changes (ApplyTargets, any thread) land right before an encode. */
   void ApplyVideoBitrate(int64_t& applied_bps) {
     int64_t want = adaptation_target_video_bps.load(std::memory_order_relaxed);
     if (want <= 0 && video_level_profile.load(std::memory_order_relaxed)) {
@@ -1704,7 +1702,7 @@ struct CallMediaEngine::Impl {
         static bool logged_cfg = false;
         if (!logged_cfg) {
           logged_cfg = true;
-          SDL_Log("CallMediaEngine: ConfigureDecoder failed: %s", configured.error().message.c_str());
+          SDL_Log("MediaEngine: ConfigureDecoder failed: %s", configured.error().message.c_str());
         }
         return;
       }
@@ -1913,17 +1911,17 @@ struct CallMediaEngine::Impl {
   std::shared_ptr<SfuSendFn> retired_send;
 };
 
-CallMediaEngine::CallMediaEngine() : CallMediaEngine(MediaDeviceArbiter::Default()) {}
+MediaEngine::MediaEngine() : MediaEngine(MediaDeviceArbiter::Default()) {}
 
-CallMediaEngine::CallMediaEngine(MediaDeviceArbiter& devices)
+MediaEngine::MediaEngine(MediaDeviceArbiter& devices)
     : shared_(std::make_shared<Shared>()), retirements_(std::make_shared<Retirements>()) {
-  redirectLogger("CallMediaEngine");
+  redirectLogger("MediaEngine");
   shared_->own_devices = &devices;
   shared_->devices = &devices;
   impl_ = std::make_shared<Impl>(shared_);
 }
 
-CallMediaEngine::~CallMediaEngine() {
+MediaEngine::~MediaEngine() {
   Stop();
   // Product quit / owner teardown: give retired sessions a moment; one stuck on a device is left to
   // the process exit (it keeps what it uses alive).
@@ -1932,18 +1930,18 @@ CallMediaEngine::~CallMediaEngine() {
   }
 }
 
-std::shared_ptr<CallMediaEngine::Impl> CallMediaEngine::Session() const {
+std::shared_ptr<MediaEngine::Impl> MediaEngine::Session() const {
   std::lock_guard lock(session_mu_);
   return impl_;
 }
 
-std::shared_ptr<CallMediaEngine::Impl> CallMediaEngine::ReplaceSession() {
+std::shared_ptr<MediaEngine::Impl> MediaEngine::ReplaceSession() {
   auto fresh = std::make_shared<Impl>(shared_);
   std::lock_guard lock(session_mu_);
   return std::exchange(impl_, std::move(fresh));
 }
 
-bool CallMediaEngine::Retire(std::shared_ptr<Impl> session) {
+bool MediaEngine::Retire(std::shared_ptr<Impl> session) {
   if (!session || !session->BeginRetire()) {
     return false;
   }
@@ -1964,17 +1962,17 @@ bool CallMediaEngine::Retire(std::shared_ptr<Impl> session) {
   return true;
 }
 
-bool CallMediaEngine::WaitForRetiredSessions(const std::chrono::milliseconds budget) {
+bool MediaEngine::WaitForRetiredSessions(const std::chrono::milliseconds budget) {
   std::unique_lock lock(retirements_->mu);
   return retirements_->cv.wait_for(lock, budget, [this]() { return retirements_->running == 0; });
 }
 
-void CallMediaEngine::SetOnStateChanged(StateChangedFn callback) {
+void MediaEngine::SetOnStateChanged(StateChangedFn callback) {
   std::lock_guard lock(shared_->mu);
   shared_->on_state_changed = std::move(callback);
 }
 
-void CallMediaEngine::SetHardwareLimits(const HardwareLimits& limits) {
+void MediaEngine::SetHardwareLimits(const HardwareLimits& limits) {
   {
     std::lock_guard lock(shared_->mu);
     shared_->limits = limits;
@@ -1982,7 +1980,7 @@ void CallMediaEngine::SetHardwareLimits(const HardwareLimits& limits) {
   RefreshIdleSession();
 }
 
-void CallMediaEngine::SetVideoCodecFactoryForTest(std::function<std::unique_ptr<IVideoCodec>()> make) {
+void MediaEngine::SetVideoCodecFactoryForTest(std::function<std::unique_ptr<IVideoCodec>()> make) {
   {
     std::lock_guard lock(shared_->mu);
     shared_->make_video_codec = std::move(make);
@@ -1990,7 +1988,7 @@ void CallMediaEngine::SetVideoCodecFactoryForTest(std::function<std::unique_ptr<
   RefreshIdleSession();
 }
 
-void CallMediaEngine::SetSkipDeviceOpenForTest(bool skip) {
+void MediaEngine::SetSkipDeviceOpenForTest(bool skip) {
   shared_->skip_device_open_for_test.store(skip, std::memory_order_relaxed);
   {
     std::lock_guard lock(shared_->mu);
@@ -2002,7 +2000,7 @@ void CallMediaEngine::SetSkipDeviceOpenForTest(bool skip) {
   RefreshIdleSession();
 }
 
-void CallMediaEngine::RefreshIdleSession() {
+void MediaEngine::RefreshIdleSession() {
   // Settings a session copies when made (devices, codec factory) are set before Start: an idle
   // session is replaced so it has them; a running one keeps what it started with.
   if (!Session()->active.load(std::memory_order_acquire)) {
@@ -2010,17 +2008,17 @@ void CallMediaEngine::RefreshIdleSession() {
   }
 }
 
-Roe<void> CallMediaEngine::StartSfu(const std::string& call_id, SfuSendFn send) {
+Roe<void> MediaEngine::StartSfu(const std::string& call_id, SfuSendFn send) {
   return Start(call_id, SessionSpec::Duplex(), std::move(send));
 }
 
-CallMediaEngine::SessionSpec CallMediaEngine::ActiveSpec() const {
+MediaEngine::SessionSpec MediaEngine::ActiveSpec() const {
   const std::shared_ptr<Impl> impl = Session();
   Impl::TimedGetterLock lock(*impl, "ActiveSpec");
   return impl->spec;
 }
 
-Roe<void> CallMediaEngine::Start(const std::string& call_id, const SessionSpec spec, SfuSendFn send) {
+Roe<void> MediaEngine::Start(const std::string& call_id, const SessionSpec spec, SfuSendFn send) {
   if (call_id.empty()) {
     return Error("call_id required");
   }
@@ -2074,7 +2072,7 @@ Roe<void> CallMediaEngine::Start(const std::string& call_id, const SessionSpec s
   return {};
 }
 
-void CallMediaEngine::SwapSend(Impl& impl, std::shared_ptr<SfuSendFn> abandoned_send) {
+void MediaEngine::SwapSend(Impl& impl, std::shared_ptr<SfuSendFn> abandoned_send) {
   // Drain any capture/video thread still inside the old send before the caller Detach's that
   // stream — otherwise SoftMigrate races into heap corruption.
   {
@@ -2101,7 +2099,7 @@ void CallMediaEngine::SwapSend(Impl& impl, std::shared_ptr<SfuSendFn> abandoned_
   RequestVideoKeyframe();
 }
 
-void CallMediaEngine::OnSfuPacket(const SfuPacket& packet) {
+void MediaEngine::OnSfuPacket(const SfuPacket& packet) {
   const std::shared_ptr<Impl> impl = Session();
   // Must hold mutex: SoftMigrate StartSfu TearDownAudioLocked destroys opus/SDL while the
   // media_relay client reader can already deliver frames (guest attach dogfood crash).
@@ -2136,46 +2134,45 @@ void CallMediaEngine::OnSfuPacket(const SfuPacket& packet) {
   }
 }
 
-void CallMediaEngine::ClearRemoteAudioTracks() {
+void MediaEngine::ClearRemoteAudioTracks() {
   const std::shared_ptr<Impl> impl = Session();
   std::lock_guard lock(impl->mutex);
   impl->ClearAudioTracksLocked();
 }
 
-bool CallMediaEngine::IsSfuMode() const {
+bool MediaEngine::IsSfuMode() const {
   const std::shared_ptr<Impl> impl = Session();
   Impl::TimedGetterLock lock(*impl, "IsSfuMode");
   return impl->sfu_mode;
 }
 
-void CallMediaEngine::ApplyAdaptation(const CallAdaptationDecision& decision) {
+void MediaEngine::ApplyTargets(const MediaTargets& targets) {
   const std::shared_ptr<Impl> impl = Session();
-  impl->adaptation_camera_allowed.store(decision.camera_allowed, std::memory_order_relaxed);
-  impl->adaptation_target_video_bps.store(decision.target_video_lo_bps, std::memory_order_relaxed);
-  const int64_t audio_bps =
-      decision.target_audio_bps > 0 ? decision.target_audio_bps : CallMediaAdaptation::kComfortAudioBps;
+  impl->adaptation_camera_allowed.store(targets.camera_allowed, std::memory_order_relaxed);
+  impl->adaptation_target_video_bps.store(targets.video_bps, std::memory_order_relaxed);
+  const int64_t audio_bps = targets.audio_bps > 0 ? targets.audio_bps : MediaTargets::kDefaultAudioBps;
   impl->adaptation_target_audio_bps.store(audio_bps, std::memory_order_relaxed);
   // Bitrates are applied by the threads that encode, right before their next frame (encoders are
   // not thread-safe — calling opus_encoder_ctl here raced opus_encode, TSan).
-  if (!decision.camera_allowed) {
+  if (!targets.camera_allowed) {
     std::lock_guard lock(impl->mutex);
     impl->RequestCameraOffLocked();
   }
 }
 
-double CallMediaEngine::PathPressure() const {
+double MediaEngine::PathPressure() const {
   const std::shared_ptr<Impl> impl = Session();
   return impl->path_pressure.load(std::memory_order_relaxed);
 }
 
-void CallMediaEngine::NoteOutboundDrop() {
+void MediaEngine::NoteOutboundDrop() {
   const std::shared_ptr<Impl> impl = Session();
   impl->outbound_drops.fetch_add(1, std::memory_order_relaxed);
 }
 
-CallMediaEngineHealth CallMediaEngine::HealthSnapshot() const {
+MediaEngineHealth MediaEngine::HealthSnapshot() const {
   const std::shared_ptr<Impl> impl = Session();
-  CallMediaEngineHealth h;
+  MediaEngineHealth h;
   h.active = impl->active.load(std::memory_order_relaxed);
   // Started and not stopped — also while running without an audio device (RX muted, device still
   // opening); a stopped engine's counters are not the call's.
@@ -2213,7 +2210,7 @@ CallMediaEngineHealth CallMediaEngine::HealthSnapshot() const {
       if (!track) {
         continue;
       }
-      CallMediaStreamHealth s;
+      MediaStreamHealth s;
       s.stream_id = id;
       s.rx_frames = track->rx_frames;
       s.last_rx_ms = track->last_rx_ms;
@@ -2230,7 +2227,7 @@ CallMediaEngineHealth CallMediaEngine::HealthSnapshot() const {
   return h;
 }
 
-void CallMediaEngine::Stop() {
+void MediaEngine::Stop() {
   // The session's threads and devices are released on its own thread (FinishRetired): a stop never
   // waits on hardware, so the calls owner going on with the next invite cannot be held by it (#452).
   if (Retire(ReplaceSession())) {
@@ -2240,7 +2237,7 @@ void CallMediaEngine::Stop() {
   }
 }
 
-void CallMediaEngine::SetMuted(bool muted) {
+void MediaEngine::SetMuted(bool muted) {
   const std::shared_ptr<Impl> impl = Session();
   impl->muted.store(muted, std::memory_order_relaxed);
   if (muted) {
@@ -2248,12 +2245,12 @@ void CallMediaEngine::SetMuted(bool muted) {
   }
 }
 
-bool CallMediaEngine::IsMuted() const {
+bool MediaEngine::IsMuted() const {
   const std::shared_ptr<Impl> impl = Session();
   return impl->muted.load(std::memory_order_relaxed);
 }
 
-void CallMediaEngine::RequestAudioDeviceReopen() {
+void MediaEngine::RequestAudioDeviceReopen() {
   const std::shared_ptr<Impl> impl = Session();
   if (!impl->capture_running.load(std::memory_order_relaxed)) {
     return;
@@ -2261,12 +2258,12 @@ void CallMediaEngine::RequestAudioDeviceReopen() {
   impl->audio_reopen_requested.store(true, std::memory_order_release);
 }
 
-Roe<void> CallMediaEngine::SetCameraEnabled(bool enabled) {
+Roe<void> MediaEngine::SetCameraEnabled(bool enabled) {
   // Read on the caller's (UI) thread: iOS orientation is UIKit; the open itself runs elsewhere.
   return SetCameraEnabled(enabled, enabled ? CameraDisplayRotationDegrees() : 0);
 }
 
-Roe<void> CallMediaEngine::SetCameraEnabled(bool enabled, const int display_rotation) {
+Roe<void> MediaEngine::SetCameraEnabled(bool enabled, const int display_rotation) {
   const std::shared_ptr<Impl> impl = Session();
   std::lock_guard lock(impl->mutex);
   if (!impl->active) {
@@ -2295,7 +2292,7 @@ Roe<void> CallMediaEngine::SetCameraEnabled(bool enabled, const int display_rota
   return {};
 }
 
-Roe<void> CallMediaEngine::FlipCamera() {
+Roe<void> MediaEngine::FlipCamera() {
   const std::shared_ptr<Impl> impl = Session();
   std::lock_guard lock(impl->mutex);
   if (!impl->active) {
@@ -2319,12 +2316,12 @@ Roe<void> CallMediaEngine::FlipCamera() {
   return {};
 }
 
-bool CallMediaEngine::CameraFrontFacing() const {
+bool MediaEngine::CameraFrontFacing() const {
   const std::shared_ptr<Impl> impl = Session();
   return impl->camera_front_facing.load(std::memory_order_relaxed);
 }
 
-void CallMediaEngine::SetVideoLevel(const uint8_t level) {
+void MediaEngine::SetVideoLevel(const uint8_t level) {
   const std::shared_ptr<Impl> impl = Session();
   if (!mesh::IsVideoLevel(level)) {
     return;
@@ -2333,17 +2330,17 @@ void CallMediaEngine::SetVideoLevel(const uint8_t level) {
   impl->video_level_profile.store(true, std::memory_order_relaxed);
 }
 
-uint8_t CallMediaEngine::VideoLevel() const {
+uint8_t MediaEngine::VideoLevel() const {
   const std::shared_ptr<Impl> impl = Session();
   return impl->video_level.load(std::memory_order_relaxed);
 }
 
-void CallMediaEngine::UpdateCameraDisplayRotation(const int display_rotation_deg) {
+void MediaEngine::UpdateCameraDisplayRotation(const int display_rotation_deg) {
   const std::shared_ptr<Impl> impl = Session();
   impl->camera_display_rotation.store(display_rotation_deg, std::memory_order_relaxed);
 }
 
-std::optional<std::string> CallMediaEngine::TakeCameraFailure() {
+std::optional<std::string> MediaEngine::TakeCameraFailure() {
   const std::shared_ptr<Impl> impl = Session();
   std::lock_guard lock(impl->camera_failure_mu);
   if (impl->camera_failure.empty()) {
@@ -2352,22 +2349,22 @@ std::optional<std::string> CallMediaEngine::TakeCameraFailure() {
   return std::exchange(impl->camera_failure, std::string());
 }
 
-bool CallMediaEngine::IsCameraEnabled() const {
+bool MediaEngine::IsCameraEnabled() const {
   const std::shared_ptr<Impl> impl = Session();
   return impl->camera_enabled.load(std::memory_order_relaxed);
 }
 
-bool CallMediaEngine::CameraWaitingForDevice() const {
+bool MediaEngine::CameraWaitingForDevice() const {
   const std::shared_ptr<Impl> impl = Session();
   return impl->camera_enabled.load(std::memory_order_relaxed) && impl->camera_waiting.load(std::memory_order_relaxed);
 }
 
-bool CallMediaEngine::HasRemoteVideo() const {
+bool MediaEngine::HasRemoteVideo() const {
   const std::shared_ptr<Impl> impl = Session();
   return impl->has_remote_video.load(std::memory_order_relaxed);
 }
 
-bool CallMediaEngine::IsRemoteVideoStalling() const {
+bool MediaEngine::IsRemoteVideoStalling() const {
   const std::shared_ptr<Impl> impl = Session();
   if (!impl->has_remote_video.load(std::memory_order_relaxed)) {
     return false;
@@ -2380,7 +2377,7 @@ bool CallMediaEngine::IsRemoteVideoStalling() const {
   return age >= kRemoteVideoStallSoftMs && age < kRemoteVideoStallHardMs;
 }
 
-bool CallMediaEngine::IsRemoteVideoLive(const int64_t within_ms) const {
+bool MediaEngine::IsRemoteVideoLive(const int64_t within_ms) const {
   const std::shared_ptr<Impl> impl = Session();
   if (!impl->has_remote_video.load(std::memory_order_relaxed)) {
     return false;
@@ -2389,17 +2386,17 @@ bool CallMediaEngine::IsRemoteVideoLive(const int64_t within_ms) const {
   return last > 0 && util::NowUnixMs() - last < within_ms;
 }
 
-bool CallMediaEngine::EverHadRemoteVideo() const {
+bool MediaEngine::EverHadRemoteVideo() const {
   const std::shared_ptr<Impl> impl = Session();
   return impl->ever_had_remote_video.load(std::memory_order_relaxed);
 }
 
-void CallMediaEngine::ClearRemoteVideo() {
+void MediaEngine::ClearRemoteVideo() {
   const std::shared_ptr<Impl> impl = Session();
   impl->ClearRemoteVideoFrames();
 }
 
-void CallMediaEngine::RefreshRemoteVideoHealth() {
+void MediaEngine::RefreshRemoteVideoHealth() {
   const std::shared_ptr<Impl> impl = Session();
   if (!impl->active.load()) {
     return;
@@ -2445,31 +2442,27 @@ void CallMediaEngine::RefreshRemoteVideoHealth() {
   }
 }
 
-bool CallMediaEngine::VideoEncoderAvailable() const {
+bool MediaEngine::VideoEncoderAvailable() const {
   // Host capability, not session state: the local encoder only exists while the camera is on.
   return PlatformVideoEncoderSupported();
 }
 
-bool CallMediaEngine::CameraPathAllowsVideo() const {
-  const std::shared_ptr<Impl> impl = Session();
-  CallAdaptationInput in;
-  in.camera_user_wants = true;
-  in.path_pressure = PathPressure();
-  in.per_user_up_bps = impl->last_uplink_bps.load(std::memory_order_relaxed);
-  return CallMediaAdaptation::Evaluate(in).camera_allowed;
-}
-
-void CallMediaEngine::NoteUplinkBudget(int64_t per_user_up_bps) {
+void MediaEngine::NoteUplinkBudget(int64_t per_user_up_bps) {
   const std::shared_ptr<Impl> impl = Session();
   impl->last_uplink_bps.store(per_user_up_bps, std::memory_order_relaxed);
 }
 
-void CallMediaEngine::RequestVideoKeyframe() {
+int64_t MediaEngine::UplinkBudget() const {
+  const std::shared_ptr<Impl> impl = Session();
+  return impl->last_uplink_bps.load(std::memory_order_relaxed);
+}
+
+void MediaEngine::RequestVideoKeyframe() {
   const std::shared_ptr<Impl> impl = Session();
   impl->video_need_keyframe.store(true, std::memory_order_release);
 }
 
-std::vector<uint32_t> CallMediaEngine::TakePendingVideoRefreshStreamIds() {
+std::vector<uint32_t> MediaEngine::TakePendingVideoRefreshStreamIds() {
   const std::shared_ptr<Impl> impl = Session();
   std::lock_guard lock(impl->video_refresh_mu);
   std::vector<uint32_t> out(impl->pending_video_refresh_streams.begin(), impl->pending_video_refresh_streams.end());
@@ -2477,66 +2470,66 @@ std::vector<uint32_t> CallMediaEngine::TakePendingVideoRefreshStreamIds() {
   return out;
 }
 
-std::vector<uint32_t> CallMediaEngine::PendingVideoRefreshStreamsForTest() const {
+std::vector<uint32_t> MediaEngine::PendingVideoRefreshStreamsForTest() const {
   const std::shared_ptr<Impl> impl = Session();
   std::lock_guard lock(impl->video_refresh_mu);
   return {impl->pending_video_refresh_streams.begin(), impl->pending_video_refresh_streams.end()};
 }
 
-bool CallMediaEngine::IsActive() const {
+bool MediaEngine::IsActive() const {
   const std::shared_ptr<Impl> impl = Session();
   return impl->active.load();
 }
 
-bool CallMediaEngine::IsConnected() const {
+bool MediaEngine::IsConnected() const {
   const std::shared_ptr<Impl> impl = Session();
   return impl->connected.load();
 }
 
-void CallMediaEngine::SetConnectionState(const std::string& state) {
+void MediaEngine::SetConnectionState(const std::string& state) {
   const std::shared_ptr<Impl> impl = Session();
   impl->SetState(state);
 }
 
-std::string CallMediaEngine::ActiveCallId() const {
+std::string MediaEngine::ActiveCallId() const {
   const std::shared_ptr<Impl> impl = Session();
   Impl::TimedGetterLock lock(*impl, "ActiveCallId");
   return impl->call_id;
 }
 
-std::string CallMediaEngine::ConnectionState() const {
+std::string MediaEngine::ConnectionState() const {
   const std::shared_ptr<Impl> impl = Session();
   Impl::TimedGetterLock lock(*impl, "ConnectionState");
   return impl->connection_state;
 }
 
-int64_t CallMediaEngine::ConnectedAtMs() const {
+int64_t MediaEngine::ConnectedAtMs() const {
   const std::shared_ptr<Impl> impl = Session();
   return impl->connected_at_ms.load(std::memory_order_relaxed);
 }
 
-int64_t CallMediaEngine::StartedAtMs() const {
+int64_t MediaEngine::StartedAtMs() const {
   const std::shared_ptr<Impl> impl = Session();
   return impl->started_at_ms.load(std::memory_order_relaxed);
 }
 
-bool CallMediaEngine::HasLocalCapture() const {
+bool MediaEngine::HasLocalCapture() const {
   const std::shared_ptr<Impl> impl = Session();
   Impl::TimedGetterLock lock(*impl, "HasLocalCapture");
   return impl->capture_available;
 }
 
-float CallMediaEngine::LocalInputLevel() const {
+float MediaEngine::LocalInputLevel() const {
   const std::shared_ptr<Impl> impl = Session();
   return impl->local_input_level.load(std::memory_order_relaxed);
 }
 
-float CallMediaEngine::RemoteOutputLevel() const {
+float MediaEngine::RemoteOutputLevel() const {
   const std::shared_ptr<Impl> impl = Session();
   return impl->remote_output_level.load(std::memory_order_relaxed);
 }
 
-bool CallMediaEngine::CopyLocalVideoFrame(VideoTileFrame& out) const {
+bool MediaEngine::CopyLocalVideoFrame(VideoTileFrame& out) const {
   const std::shared_ptr<Impl> impl = Session();
   std::lock_guard lock(impl->video_frame_mutex);
   if (impl->local_video_frame.rgba.empty()) {
@@ -2546,7 +2539,7 @@ bool CallMediaEngine::CopyLocalVideoFrame(VideoTileFrame& out) const {
   return true;
 }
 
-bool CallMediaEngine::CopyRemoteVideoFrame(VideoTileFrame& out) const {
+bool MediaEngine::CopyRemoteVideoFrame(VideoTileFrame& out) const {
   const std::shared_ptr<Impl> impl = Session();
   std::lock_guard lock(impl->video_frame_mutex);
   if (impl->remote_video_frame.rgba.empty()) {
@@ -2556,7 +2549,7 @@ bool CallMediaEngine::CopyRemoteVideoFrame(VideoTileFrame& out) const {
   return true;
 }
 
-bool CallMediaEngine::CopyRemoteVideoFrameForStream(uint32_t stream_id, VideoTileFrame& out) const {
+bool MediaEngine::CopyRemoteVideoFrameForStream(uint32_t stream_id, VideoTileFrame& out) const {
   const std::shared_ptr<Impl> impl = Session();
   std::lock_guard lock(impl->video_frame_mutex);
   auto it = impl->remote_video_by_stream.find(stream_id);
@@ -2567,7 +2560,7 @@ bool CallMediaEngine::CopyRemoteVideoFrameForStream(uint32_t stream_id, VideoTil
   return true;
 }
 
-bool CallMediaEngine::HasRemoteVideoForStream(uint32_t stream_id) const {
+bool MediaEngine::HasRemoteVideoForStream(uint32_t stream_id) const {
   const std::shared_ptr<Impl> impl = Session();
   std::lock_guard lock(impl->video_frame_mutex);
   auto it = impl->remote_video_by_stream.find(stream_id);

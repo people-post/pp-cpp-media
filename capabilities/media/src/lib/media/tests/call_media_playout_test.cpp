@@ -1,5 +1,4 @@
 #include "common/ByteRateLimiter.h"
-#include "lib/media/CallMediaAdaptation.h"
 #include "lib/media/CallMediaPlayout.h"
 
 #include <gtest/gtest.h>
@@ -606,20 +605,6 @@ TEST(MixPcmSatTest, Saturates) {
   EXPECT_EQ(out[0], 32767);
   EXPECT_EQ(out[1], -32768);
 }
-
-TEST(CallMediaAdaptationTest, PressureLowersAudioBps) {
-  EXPECT_EQ(CallMediaAdaptation::AudioBpsForPressure(0.0), CallMediaAdaptation::kComfortAudioBps);
-  EXPECT_EQ(CallMediaAdaptation::AudioBpsForPressure(1.0), CallMediaAdaptation::kMinAudioBps);
-  EXPECT_LT(CallMediaAdaptation::AudioBpsForPressure(0.5), CallMediaAdaptation::kComfortAudioBps);
-  CallAdaptationInput in;
-  in.path_pressure = 0.9;
-  in.per_user_up_bps = 2'000'000;
-  const auto d = CallMediaAdaptation::Evaluate(in);
-  EXPECT_TRUE(d.publish_audio);
-  EXPECT_LE(d.target_audio_bps, CallMediaAdaptation::kComfortAudioBps);
-  EXPECT_GE(d.target_audio_bps, CallMediaAdaptation::kMinAudioBps);
-}
-
 
 TEST(ApplySoftGainTest, QuietSamplesGetFullGain) {
   std::vector<int16_t> pcm = {1000, -1000, 0, 5000};

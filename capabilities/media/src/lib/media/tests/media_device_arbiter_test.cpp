@@ -1,4 +1,4 @@
-#include "lib/media/CallMediaEngine.h"
+#include "lib/media/MediaEngine.h"
 #include "lib/media/MediaDeviceArbiter.h"
 #include "lib/media/VideoCodecUnavailable.h"
 #include "mesh/types/MediaChannel.h"
@@ -528,8 +528,8 @@ TEST_F(StuckDeviceTest, AnOpenPastItsBudgetIsRefusedAndTheLateDeviceCloses) {
 class EngineDeviceLeaseTest : public MediaDeviceArbiterTest {
 protected:
   /** Engine on the fake devices, with a stub codec: these tests are about devices, not the host's HW. */
-  std::unique_ptr<CallMediaEngine> MakeEngine() {
-    auto engine = std::make_unique<CallMediaEngine>(*arbiter_);
+  std::unique_ptr<MediaEngine> MakeEngine() {
+    auto engine = std::make_unique<MediaEngine>(*arbiter_);
     engine->SetVideoCodecFactoryForTest([]() { return MakeUnavailableVideoCodec("test stub"); });
     return engine;
   }
@@ -552,14 +552,14 @@ protected:
     }
     return done();
   }
-  static CallMediaEngine::SfuSendFn NoopSend() {
-    return [](const CallMediaEngine::SfuPacket&) {};
+  static MediaEngine::SfuSendFn NoopSend() {
+    return [](const MediaEngine::SfuPacket&) {};
   }
 };
 
 TEST_F(EngineDeviceLeaseTest, DuplexHoldsMicAndSpeakerUnderTheSessionId) {
   auto engine_owned = MakeEngine();
-  CallMediaEngine& engine = *engine_owned;
+  MediaEngine& engine = *engine_owned;
   ASSERT_TRUE(engine.StartSfu("call:1", NoopSend()));
   ASSERT_TRUE(WaitHolders(MediaDeviceKind::Mic, 1));
   ASSERT_TRUE(WaitHolders(MediaDeviceKind::Speaker, 1));
@@ -576,7 +576,7 @@ TEST_F(EngineDeviceLeaseTest, DuplexHoldsMicAndSpeakerUnderTheSessionId) {
 TEST_F(EngineDeviceLeaseTest, DuplexCallUsesTheVoiceProcessingUnit) {
   backend_->duplex = true;
   auto engine_owned = MakeEngine();
-  CallMediaEngine& engine = *engine_owned;
+  MediaEngine& engine = *engine_owned;
   ASSERT_TRUE(engine.StartSfu("call:1", NoopSend()));
   ASSERT_TRUE(WaitUntil([&] { return engine.HasLocalCapture(); }));
   EXPECT_EQ(engine.HealthSnapshot().audio_io, "vpio");
@@ -593,7 +593,7 @@ TEST_F(EngineDeviceLeaseTest, DuplexCallUsesTheVoiceProcessingUnit) {
 TEST_F(EngineDeviceLeaseTest, DefaultDeviceChangeReacquiresTheVoicePair) {
   backend_->duplex = true;
   auto engine_owned = MakeEngine();
-  CallMediaEngine& engine = *engine_owned;
+  MediaEngine& engine = *engine_owned;
   ASSERT_TRUE(engine.StartSfu("call:1", NoopSend()));
   ASSERT_TRUE(WaitUntil([&] { return engine.HealthSnapshot().audio_io == "vpio"; }));
   auto unit = backend_->LastUnit();
@@ -619,7 +619,7 @@ TEST_F(EngineDeviceLeaseTest, DefaultDeviceChangeReacquiresTheVoicePair) {
 // Without a voice-processing unit (other platforms), a call falls back to separate SDL leases.
 TEST_F(EngineDeviceLeaseTest, DuplexCallFallsBackToSeparateLeasesWithoutVoiceProcessing) {
   auto engine_owned = MakeEngine();
-  CallMediaEngine& engine = *engine_owned;
+  MediaEngine& engine = *engine_owned;
   ASSERT_TRUE(engine.StartSfu("call:1", NoopSend()));
   EXPECT_TRUE(WaitUntil([&] { return engine.HealthSnapshot().audio_io == "sdl"; }));
   engine.Stop();
@@ -627,8 +627,8 @@ TEST_F(EngineDeviceLeaseTest, DuplexCallFallsBackToSeparateLeasesWithoutVoicePro
 
 TEST_F(EngineDeviceLeaseTest, PlaybackOnlyNeverTakesTheMic) {
   auto engine_owned = MakeEngine();
-  CallMediaEngine& engine = *engine_owned;
-  ASSERT_TRUE(engine.Start("view:1", CallMediaEngine::SessionSpec::PlaybackOnly(), {}));
+  MediaEngine& engine = *engine_owned;
+  ASSERT_TRUE(engine.Start("view:1", MediaEngine::SessionSpec::PlaybackOnly(), {}));
   ASSERT_TRUE(WaitHolders(MediaDeviceKind::Speaker, 1));
   std::this_thread::sleep_for(std::chrono::milliseconds(50));
   EXPECT_TRUE(arbiter_->Holders(MediaDeviceKind::Mic).empty());
@@ -639,9 +639,9 @@ TEST_F(EngineDeviceLeaseTest, PlaybackOnlyNeverTakesTheMic) {
 // running both is allowed, doubling the mic is not (policy lives in the arbiter, L003 / L011).
 TEST_F(EngineDeviceLeaseTest, SecondDuplexSessionIsRefusedTheMicButKeepsTheSpeaker) {
   auto first_owned = MakeEngine();
-  CallMediaEngine& first = *first_owned;
+  MediaEngine& first = *first_owned;
   auto second_owned = MakeEngine();
-  CallMediaEngine& second = *second_owned;
+  MediaEngine& second = *second_owned;
   ASSERT_TRUE(first.StartSfu("call:1", NoopSend()));
   ASSERT_TRUE(WaitHolders(MediaDeviceKind::Mic, 1));
   ASSERT_TRUE(second.StartSfu("call:2", NoopSend()));
@@ -655,7 +655,7 @@ TEST_F(EngineDeviceLeaseTest, SecondDuplexSessionIsRefusedTheMicButKeepsTheSpeak
 // The UI toggles the camera; the open (slow here) must never run on its thread.
 TEST_F(EngineDeviceLeaseTest, CameraOpensOffTheCallerThreadAndPublishesAPreview) {
   auto engine_owned = MakeEngine();
-  CallMediaEngine& engine = *engine_owned;
+  MediaEngine& engine = *engine_owned;
   ASSERT_TRUE(engine.StartSfu("call:1", NoopSend()));
   backend_->camera_open_delay = std::chrono::milliseconds(300);
   const auto t0 = std::chrono::steady_clock::now();
@@ -670,7 +670,7 @@ TEST_F(EngineDeviceLeaseTest, CameraOpensOffTheCallerThreadAndPublishesAPreview)
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
   }
   EXPECT_EQ(backend_->last_display_rotation.load(), 0) << "rotation read on the caller, passed along";
-  CallMediaEngine::VideoTileFrame preview;
+  MediaEngine::VideoTileFrame preview;
   bool have_preview = false;
   for (int i = 0; i < 200 && !have_preview; ++i) {
     have_preview = engine.CopyLocalVideoFrame(preview);
@@ -691,7 +691,7 @@ TEST_F(EngineDeviceLeaseTest, CameraOpensOffTheCallerThreadAndPublishesAPreview)
 TEST_F(EngineDeviceLeaseTest, FailedCameraOpenFlipsBackAndIsReportedOnce) {
   backend_->camera_present = false;
   auto engine_owned = MakeEngine();
-  CallMediaEngine& engine = *engine_owned;
+  MediaEngine& engine = *engine_owned;
   ASSERT_TRUE(engine.StartSfu("call:1", NoopSend()));
   ASSERT_TRUE(engine.SetCameraEnabled(true));
   std::optional<std::string> failure;
@@ -713,7 +713,7 @@ TEST_F(EngineDeviceLeaseTest, FlipCameraReopensWithTheOtherFacing) {
     return std::count(events.begin(), events.end(), "open camera");
   };
   auto engine_owned = MakeEngine();
-  CallMediaEngine& engine = *engine_owned;
+  MediaEngine& engine = *engine_owned;
   ASSERT_TRUE(engine.StartSfu("call:1", NoopSend()));
   ASSERT_TRUE(engine.SetCameraEnabled(true));
   ASSERT_TRUE(WaitUntil([&] { return camera_opens() == 1; }));
@@ -751,7 +751,7 @@ TEST_F(EngineDeviceLeaseTest, AFailedReopenAfterAFlipGoesBackToTheFrontCamera) {
     return std::count(events.begin(), events.end(), "open camera");
   };
   auto engine_owned = MakeEngine();
-  CallMediaEngine& engine = *engine_owned;
+  MediaEngine& engine = *engine_owned;
   ASSERT_TRUE(engine.StartSfu("call:1", NoopSend()));
   ASSERT_TRUE(engine.SetCameraEnabled(true));
   ASSERT_TRUE(WaitUntil([&] { return camera_opens() == 1; }));
@@ -784,7 +784,7 @@ TEST_F(EngineDeviceLeaseTest, FlipCameraWhileStillOpeningIsRefused) {
   };
   backend_->camera_open_delay = std::chrono::milliseconds(300);
   auto engine_owned = MakeEngine();
-  CallMediaEngine& engine = *engine_owned;
+  MediaEngine& engine = *engine_owned;
   ASSERT_TRUE(engine.StartSfu("call:1", NoopSend()));
   ASSERT_TRUE(engine.SetCameraEnabled(true));
   std::this_thread::sleep_for(std::chrono::milliseconds(50));
@@ -798,7 +798,7 @@ TEST_F(EngineDeviceLeaseTest, FlipCameraWhileStillOpeningIsRefused) {
 
 TEST_F(EngineDeviceLeaseTest, FlipCameraWhileTheCameraIsOffAsksForNothing) {
   auto engine_owned = MakeEngine();
-  CallMediaEngine& engine = *engine_owned;
+  MediaEngine& engine = *engine_owned;
   EXPECT_FALSE(engine.FlipCamera()) << "no call media";
   ASSERT_TRUE(engine.StartSfu("call:1", NoopSend()));
   EXPECT_FALSE(engine.FlipCamera()) << "camera off";
@@ -816,7 +816,7 @@ TEST_F(EngineDeviceLeaseTest, StopDuringACameraOpenReleasesEverything) {
   backend_->camera_open_delay = std::chrono::milliseconds(200);
   {
     auto engine_owned = MakeEngine();
-    CallMediaEngine& engine = *engine_owned;
+    MediaEngine& engine = *engine_owned;
     ASSERT_TRUE(engine.StartSfu("call:1", NoopSend()));
     ASSERT_TRUE(engine.SetCameraEnabled(true));
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
@@ -831,7 +831,7 @@ TEST_F(EngineDeviceLeaseTest, StopDuringACameraOpenReleasesEverything) {
 // l3a regression: the camera button needs "can this host encode" before any camera is on.
 TEST_F(EngineDeviceLeaseTest, EncoderAvailabilityIsAHostCapabilityNotSessionState) {
   auto engine_owned = MakeEngine();
-  CallMediaEngine& engine = *engine_owned;
+  MediaEngine& engine = *engine_owned;
   EXPECT_EQ(engine.VideoEncoderAvailable(), PlatformVideoEncoderSupported());
   ASSERT_TRUE(engine.StartSfu("call:1", NoopSend()));
   EXPECT_EQ(engine.VideoEncoderAvailable(), PlatformVideoEncoderSupported());
@@ -840,7 +840,7 @@ TEST_F(EngineDeviceLeaseTest, EncoderAvailabilityIsAHostCapabilityNotSessionStat
 
 TEST_F(EngineDeviceLeaseTest, ReopenKeepsLeasesAndReplacesEndpoints) {
   auto engine_owned = MakeEngine();
-  CallMediaEngine& engine = *engine_owned;
+  MediaEngine& engine = *engine_owned;
   ASSERT_TRUE(engine.StartSfu("call:1", NoopSend()));
   ASSERT_TRUE(WaitHolders(MediaDeviceKind::Speaker, 1));
   const auto opens_before = [this]() {
@@ -913,9 +913,9 @@ struct EngineLogCapture : logging::Handler {
 // with a mic while the old camera is still stuck.
 TEST_F(EngineDeviceLeaseTest, StopNeverWaitsOnAStuckCameraAndTheNextCallGetsTheMic) {
   auto capture = std::make_shared<EngineLogCapture>();
-  logging::getLogger("CallMediaEngine").addHandler(capture);
+  logging::getLogger("MediaEngine").addHandler(capture);
   auto gate = std::make_shared<HangingEncoder::Gate>();
-  auto engine = std::make_unique<CallMediaEngine>(*arbiter_);
+  auto engine = std::make_unique<MediaEngine>(*arbiter_);
   engine->SetVideoCodecFactoryForTest([gate] { return std::make_unique<HangingEncoder>(gate); });
   ASSERT_TRUE(engine->StartSfu("call:stuck", NoopSend()));
   ASSERT_TRUE(engine->SetCameraEnabled(true));
@@ -951,7 +951,7 @@ TEST_F(EngineDeviceLeaseTest, ABusyCameraComesOnByItselfWhenItIsFree) {
   auto scanner = arbiter_->AcquireCamera(CameraLeaseRequest{"qr-scanner", {}});
   ASSERT_TRUE(scanner) << scanner.error().message;
   auto engine_owned = MakeEngine();
-  CallMediaEngine& engine = *engine_owned;
+  MediaEngine& engine = *engine_owned;
   ASSERT_TRUE(engine.StartSfu("call:1", NoopSend()));
   ASSERT_TRUE(engine.SetCameraEnabled(true));
   ASSERT_TRUE(WaitUntil([&] { return engine.CameraWaitingForDevice(); }));
@@ -962,7 +962,7 @@ TEST_F(EngineDeviceLeaseTest, ABusyCameraComesOnByItselfWhenItIsFree) {
   scanner->reset();
   EXPECT_TRUE(
       WaitUntil([&] { return arbiter_->Holders(MediaDeviceKind::Camera) == std::vector<std::string>{"call:1"}; }));
-  CallMediaEngine::VideoTileFrame preview;
+  MediaEngine::VideoTileFrame preview;
   EXPECT_TRUE(WaitUntil([&] { return engine.CopyLocalVideoFrame(preview); })) << "frames flow";
   EXPECT_FALSE(engine.CameraWaitingForDevice());
   EXPECT_FALSE(engine.TakeCameraFailure()) << "told once";
@@ -974,7 +974,7 @@ TEST_F(EngineDeviceLeaseTest, TurningAWaitingCameraOffWithdrawsIt) {
   auto scanner = arbiter_->AcquireCamera(CameraLeaseRequest{"qr-scanner", {}});
   ASSERT_TRUE(scanner);
   auto engine_owned = MakeEngine();
-  CallMediaEngine& engine = *engine_owned;
+  MediaEngine& engine = *engine_owned;
   ASSERT_TRUE(engine.StartSfu("call:1", NoopSend()));
   ASSERT_TRUE(engine.SetCameraEnabled(true));
   ASSERT_TRUE(WaitUntil([&] { return engine.CameraWaitingForDevice(); }));
@@ -1025,8 +1025,8 @@ private:
   bool configured_ = false;
 };
 
-CallMediaEngine::HardwareLimits ShortHardwareLimits() {
-  CallMediaEngine::HardwareLimits limits;
+MediaEngine::HardwareLimits ShortHardwareLimits() {
+  MediaEngine::HardwareLimits limits;
   limits.codecs.create = std::chrono::milliseconds(300);
   limits.codecs.configure = std::chrono::milliseconds(300);
   limits.codecs.frame = std::chrono::milliseconds(150);
@@ -1039,11 +1039,11 @@ TEST_F(EngineDeviceLeaseTest, AHungEncoderIsReplacedAndVideoGoesOn) {
   auto control = std::make_shared<FlakyEncoder::Control>();
   control->hang_from = 0;
   control->hang_until = 1; // the first encoder hangs; its replacement works
-  auto engine = std::make_unique<CallMediaEngine>(*arbiter_);
+  auto engine = std::make_unique<MediaEngine>(*arbiter_);
   engine->SetHardwareLimits(ShortHardwareLimits());
   engine->SetVideoCodecFactoryForTest([control] { return std::make_unique<FlakyEncoder>(control); });
   std::atomic<int> video_sent{0};
-  ASSERT_TRUE(engine->StartSfu("call:1", [&](const CallMediaEngine::SfuPacket& packet) {
+  ASSERT_TRUE(engine->StartSfu("call:1", [&](const MediaEngine::SfuPacket& packet) {
     if (mesh::IsVideoChannel(packet.channel_id)) {
       video_sent.fetch_add(1);
     }
@@ -1061,7 +1061,7 @@ TEST_F(EngineDeviceLeaseTest, AnEncoderThatKeepsHangingGivesTheCameraUp) {
   auto control = std::make_shared<FlakyEncoder::Control>();
   control->hang_from = 0;
   control->hang_until = 100;
-  auto engine = std::make_unique<CallMediaEngine>(*arbiter_);
+  auto engine = std::make_unique<MediaEngine>(*arbiter_);
   engine->SetHardwareLimits(ShortHardwareLimits());
   engine->SetVideoCodecFactoryForTest([control] { return std::make_unique<FlakyEncoder>(control); });
   ASSERT_TRUE(engine->StartSfu("call:1", NoopSend()));
@@ -1079,10 +1079,10 @@ TEST_F(EngineDeviceLeaseTest, AnEncoderThatKeepsHangingGivesTheCameraUp) {
 
 TEST_F(StuckDeviceTest, ACameraStuckTooLongIsGivenUpWithARestartHint) {
   WedgeCameraClose();
-  CallMediaEngine engine(*arbiter_);
+  MediaEngine engine(*arbiter_);
   engine.SetHardwareLimits(ShortHardwareLimits());
   engine.SetVideoCodecFactoryForTest([]() { return MakeUnavailableVideoCodec("test stub"); });
-  ASSERT_TRUE(engine.StartSfu("call:b", [](const CallMediaEngine::SfuPacket&) {}));
+  ASSERT_TRUE(engine.StartSfu("call:b", [](const MediaEngine::SfuPacket&) {}));
   ASSERT_TRUE(engine.SetCameraEnabled(true));
   ASSERT_TRUE(WaitUntil([&] { return !engine.IsCameraEnabled(); })) << "given up";
   std::optional<std::string> failure;

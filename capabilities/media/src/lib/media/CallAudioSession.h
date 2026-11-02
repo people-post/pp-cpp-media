@@ -1,5 +1,7 @@
 #pragma once
 
+#include <chrono>
+
 namespace pbr {
 
 /**
@@ -24,6 +26,17 @@ void Deactivate();
  * Deactivate does not retry.
  */
 void CancelPendingDeactivate();
+
+/**
+ * A short holder of the session that is not call media — the caller's ringback tone — holds it while it has it
+ * activated. Call media waits for those holds to end before activating its own (WaitUntilToneHoldsReleased), so a
+ * ringback releasing late cannot deactivate a call that just started.
+ */
+void BeginToneHold();
+void EndToneHold();
+bool ToneHoldsSession();
+/** Wait until no tone holds the session, at most `timeout`. */
+void WaitUntilToneHoldsReleased(std::chrono::milliseconds timeout = std::chrono::milliseconds(2000));
 
 /** True when the OS exposes earpiece vs loudspeaker routing. */
 bool SupportsSpeakerToggle();
