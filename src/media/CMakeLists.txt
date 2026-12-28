@@ -1,23 +1,21 @@
-# The media module: the devices, hardware codecs and media engine every realtime feature runs on — calls, broadcast,
-# voice messages, the QR scanner ([L016]: no control thread waits on them). Below all of those; on pp-cpp-common, and on
-# nothing of pp-cpp-core (pp-specs programs/dependency-graph DG013).
-# Includes read "media/…", namespace pp::media (cpp-source-layout CS001, CS006).
-pp_comms_module(media)
+# pp::media: the devices, hardware codecs and media engine a call, a broadcast or a voice message runs on; no control
+# thread waits on them. On pp-cpp-common, pp-cpp-sdl's SDL3 and Opus. Includes read "media/…", namespace pp::media
+# (pp-specs cpp-source-layout CS001, CS006).
 
 # Its types (headers only): what the engine reports and what it is told to send at, for the features that turn them
 # into their own terms (calls: call quality, adaptation); the packet it sends and receives and the engine as a live
 # session drives it (IMediaSessionEngine, live-sessions S3), which its lib adapts the engine to — so live's engine
 # needs none of the GUI-only engine.
 add_library(pp_media_types INTERFACE)
-target_include_directories(pp_media_types INTERFACE ${PP_CAPABILITY_SRC})
+add_library(pp::media_types ALIAS pp_media_types)
+target_include_directories(pp_media_types INTERFACE "${PROJECT_SOURCE_DIR}/src")
 target_link_libraries(pp_media_types INTERFACE pp_common)
 
 # Devices (MediaDeviceArbiter and the SDL3 backend, the OS audio session), hardware codecs (GuardedVideoCodec over
 # the platform's) and the media engine (MediaEngine: capture, encode, send / receive, decode, play), with its adapter to
-# the session port in its types (MediaEngineAdapter, live-sessions S3). SDL3 devices and the platform codecs: GUI
-# configures only.
-if(NOT PP_HEADLESS)
-  pp_comms_add_library(pp_media
+# the session port in its types (MediaEngineAdapter, live-sessions S3).
+if(NOT PP_MEDIA_TYPES_ONLY)
+  pp_media_add_library(pp_media
     SOURCES
       AudioFocusInterruption.cpp
       AudioResetHandoff.cpp
@@ -53,12 +51,13 @@ if(NOT PP_HEADLESS)
       VideoYuv.cpp
     PUBLIC_LIBS
       pp_media_types
-      pp_mesh_types # the media channel byte (mesh/types/MediaChannel.h), a word media and calls share with the mesh
+      pp_mesh_types # the media channel byte (mesh/types/MediaChannel.h), the one word media shares with the mesh
       Opus::opus
     PRIVATE_LIBS
       # Only media's device backend and platform files include SDL (pp-specs cpp-source-layout CS022): the modules
       # above reach the platform through media (PlatformLog, WavFile, AndroidPlatform).
       SDL3::SDL3)
+  add_library(pp::media ALIAS pp_media)
 
   # Domain OS backends — source-select; do not compile MediaCodec TUs on Linux, etc.
   if(WIN32)
@@ -88,7 +87,7 @@ if(NOT PP_HEADLESS)
       "-framework CoreMedia"
       "-framework CoreVideo"
       "-framework CoreFoundation")
-    if(PP_IS_IOS)
+    if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
       target_sources(pp_media PRIVATE
         AudioSession_Ios.mm
         CameraCandidates_Default.cpp
@@ -154,7 +153,7 @@ if(NOT PP_HEADLESS)
       target_compile_definitions(pp_media PRIVATE PP_HAS_LIBVA=1)
       target_include_directories(pp_media PRIVATE ${PP_LIBVA_INCLUDE_DIRS})
       target_link_libraries(pp_media PRIVATE ${PP_LIBVA_LIBRARIES})
-      message(STATUS "pp-cpp-comms: Linux H264 — libva + libva-drm (VA-API)")
+      message(STATUS "pp-cpp-media: Linux H264 — libva + libva-drm (VA-API)")
     else()
       message(WARNING
         "Linux H264 encode/decode needs libva development packages (best-effort VA-API).\n"
@@ -169,12 +168,11 @@ if(NOT PP_HEADLESS)
     target_compile_definitions(pp_media PRIVATE PP_CALL_DENOISE=1)
   endif()
 
-
-  if(PP_BUILD_TESTS)
+  if(PP_MEDIA_TESTING)
     # pp_media_testing (audio-resilience B3, B4, B2): audio devices for tests that work like real ones until a test
     # injects a fault (fail, hang until let go, silence, slow) at open, read, write or close; emulated phones that move
     # them; call rigs; the cross-call state ledger. Headless.
-    pp_comms_add_library(pp_media_testing
+    pp_media_add_library(pp_media_testing
       SOURCES
         testing/AudioCallRig.cpp
         testing/AudioIoRig.cpp
@@ -191,5 +189,7 @@ if(NOT PP_HEADLESS)
       PRIVATE_LIBS
         Opus::opus)
   endif()
-  pp_add_test_subdirectory(tests)
+  if(PP_MEDIA_BUILD_TESTS)
+    add_subdirectory(tests)
+  endif()
 endif()

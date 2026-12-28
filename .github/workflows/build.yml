@@ -1,0 +1,460 @@
+name: build
+
+# pp-cpp-media on every platform it ships on: Linux, macOS and Windows build and run the tests; iOS and Android build the
+# library. `changes` plans the run:
+# - none: docs alone (lint still runs);
+# - draft: a draft PR builds the Linux Release job alone, the same job (and cache) as the full run's Linux leg;
+# - full: everything (every platform, the phones, the sanitizers, the consumer) for a PR marked ready, a draft PR
+#   labelled `ci-full` (from its next push), a push to main, a tag and a manual run.
+# The last job checks the plan ran as planned. It is named by the run's state: `draft` for a draft plan (or a draft's
+# docs-only run), `required` for every other, so `required`, the one check branch protection names, only ever comes
+# from a full run (or a ready PR's docs-only run). Marking a draft ready runs again.
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+
+# One run per PR (a new push cancels the PR's run in flight); elsewhere one per ref.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install ripgrep and clang-format 23.1.5
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ripgrep
+          pipx install clang-format==23.1.5
+      - name: Includes (media builds on its own ground; SDL in the device backend and the platform files alone)
+        run: python3 scripts/check_includes.py --self-test && python3 scripts/check_includes.py
+      - name: Platform ifdef locations
+        run: ./scripts/check_platform_ifdefs.sh
+      - name: PpFetchPin is pp-cpp-common's (at the pin)
+        run: ./scripts/check_common_cmake_copies.sh
+      - name: Third-party notices (THIRD_PARTY_NOTICES.md in step with UPSTREAM.json and the fetches)
+        run: python3 scripts/check_third_party_notices.py
+      - name: Log text (a log line writes a person's id and an address only through their helpers)
+        run: |
+          python3 scripts/check_log_text.py --self-test
+          python3 scripts/check_log_text.py
+      - name: C++ formatting (clang-format 23.1.5)
+        run: ./scripts/check_format.sh
+
+  changes:
+    runs-on: ubuntu-24.04
+    outputs:
+      # none, draft or full (see the top of this file).
+      plan: ${{ steps.plan.outputs.plan }}
+      # The build job's matrix (JSON), empty when nothing is built.
+      desktop: ${{ steps.plan.outputs.desktop }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+      - uses: dorny/paths-filter@v4
+        id: code
+        if: github.event_name != 'workflow_dispatch' && !startsWith(github.ref, 'refs/tags/')
+        with:
+          # A file counts as code when it matches every pattern, i.e. none of the docs paths.
+          predicate-quantifier: every
+          filters: |
+            code:
+              - '!**/*.md'
+              - '!docs/**'
+              - '!projects/**'
+              - '!LICENSE'
+      - name: Plan
+        id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          DRAFT: ${{ github.event.pull_request.draft }}
+          CI_FULL: ${{ contains(github.event.pull_request.labels.*.name, 'ci-full') }}
+          CODE: ${{ steps.code.outputs.code }}
+        run: |
+          linux='{"os":"ubuntu-24.04","name":"linux"}'
+          others='{"os":"macos","name":"macos"},{"os":"windows-2022","name":"windows"}'
+          if [ "$EVENT" = workflow_dispatch ] || [[ "$REF" == refs/tags/* ]]; then
+            plan=full
+          elif [ "$CODE" != true ]; then
+            plan=none
+          elif [ "$EVENT" = pull_request ] && [ "$DRAFT" = true ] && [ "$CI_FULL" != true ]; then
+            plan=draft
+          else
+            plan=full
+          fi
+          case "$plan" in
+            none) desktop='[]' ;;
+            draft) desktop="[$linux]" ;;
+            full) desktop="[$linux,$others]" ;;
+          esac
+          echo "plan=$plan" >> "$GITHUB_OUTPUT"
+          echo "desktop=$desktop" >> "$GITHUB_OUTPUT"
+          echo "Plan: $plan (desktop $desktop)"
+
+  build:
+    needs: changes
+    if: needs.changes.outputs.desktop != '[]'
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.changes.outputs.desktop) }}
+    name: build (${{ matrix.name }})
+    # macOS runs on the self-hosted Mac (org variable CI_MAC_BUILD_LABELS; hosted macos-15 when unset), except a fork
+    # PR's: its code would run on that Mac as its user.
+    runs-on: ${{ matrix.os != 'macos' && matrix.os || ((github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.CI_MAC_BUILD_LABELS || '"macos-15"') || 'macos-15') }}
+    env:
+      CCACHE_COMPRESSLEVEL: 5
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+
+      - name: Install Linux deps
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ccache ninja-build libx11-dev libxext-dev libxcursor-dev libxinerama-dev libxi-dev libxrandr-dev libxfixes-dev libxrender-dev libxss-dev libgl-dev libdbus-1-dev libpulse-dev libasound2-dev libva-dev
+
+      # ccache on Windows: a pinned release kept in the Actions cache. It only speeds the build up.
+      - name: Restore ccache tool (Windows)
+        if: runner.os == 'Windows'
+        uses: actions/cache@v6
+        with:
+          path: ${{ github.workspace }}/.tools/ccache
+          key: windows-ccache-tool-4.14.2
+
+      - name: Install ccache (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          $cver = "4.14.2"
+          $dir = "${{ github.workspace }}\.tools\ccache"
+          if (-not (Test-Path "$dir\ccache.exe")) {
+            try {
+              $czip = "$env:RUNNER_TEMP\ccache.zip"
+              Invoke-WebRequest -Uri "https://github.com/ccache/ccache/releases/download/v$cver/ccache-$cver-windows-x86_64.zip" -OutFile $czip
+              Expand-Archive -Path $czip -DestinationPath "$env:RUNNER_TEMP\ccache" -Force
+              New-Item -ItemType Directory -Force -Path $dir | Out-Null
+              Copy-Item "$env:RUNNER_TEMP\ccache\ccache-$cver-windows-x86_64\*" $dir -Recurse -Force
+            } catch {
+              Write-Warning "ccache $cver could not be downloaded ($_): building without a compiler cache"
+            }
+          }
+          if (Test-Path "$dir\ccache.exe") {
+            echo $dir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          }
+
+      - name: Install macOS deps
+        if: runner.os == 'macOS'
+        run: |
+          command -v ccache >/dev/null 2>&1 || brew install ccache
+          command -v ninja >/dev/null 2>&1 || brew install ninja
+
+      - name: ccache directory and key
+        shell: bash
+        # A new runner image starts its own cache (falling back to the newest); Windows keys on the MSVC build, and
+        # ccache checks the compiler by it (cl.exe's mtime changes with every image).
+        run: |
+          mkdir -p .cache/ccache
+          echo "CCACHE_DIR=${{ github.workspace }}/.cache/ccache" >> "$GITHUB_ENV"
+          image="${ImageOS:-self-hosted}-${ImageVersion:-none}"
+          if [ "$RUNNER_OS" = Windows ]; then
+            msvc=$( (cl 2>&1 >/dev/null || true) | sed -n 's/.*Version \([0-9][0-9.]*\) .*/\1/p' | head -n 1)
+            if [ -n "$msvc" ]; then
+              image="msvc-${msvc}-${VCToolsVersion:-none}-sdk-${UCRTVersion:-none}"
+              echo "CCACHE_COMPILERCHECK=string:${image}" >> "$GITHUB_ENV"
+            fi
+          fi
+          echo "PP_RUNNER_IMAGE=${image}-${{ matrix.name }}" >> "$GITHUB_ENV"
+
+      - name: Restore ccache
+        id: ccache-restore
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ${{ runner.os }}-ccache-v1-${{ env.PP_RUNNER_IMAGE }}-${{ hashFiles('CMakeLists.txt', 'cmake/**/*.cmake', '.github/workflows/build.yml') }}-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-ccache-v1-${{ env.PP_RUNNER_IMAGE }}-${{ hashFiles('CMakeLists.txt', 'cmake/**/*.cmake', '.github/workflows/build.yml') }}-
+            ${{ runner.os }}-ccache-v1-${{ env.PP_RUNNER_IMAGE }}-
+
+      - name: Configure
+        shell: bash
+        run: |
+          ccache --zero-stats || true
+          launcher=()
+          if command -v ccache >/dev/null 2>&1; then
+            launcher=(-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache)
+          fi
+          cmake -B build -S . -G Ninja -DCMAKE_BUILD_TYPE=Release "${launcher[@]}"
+
+      - name: Build
+        shell: bash
+        run: cmake --build build
+
+      - name: Test
+        shell: bash
+        env:
+          TRACE_DEBUG: "1"
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            # A home of its own: on the self-hosted Mac the runner is the Mac's user, whose ~/Library a test must not
+            # reach.
+            export HOME="$RUNNER_TEMP/test-home"
+            mkdir -p "$HOME"
+          fi
+          # The audio matrix's full product (label matrix-full) and the long run of audio sequences (label ar4-random)
+          # are run by hand: `ctest -L matrix-full`, `ctest -L ar4-random`.
+          ctest --test-dir build -C Release -j --output-on-failure --timeout 600 -LE "matrix-full|ar4-random"
+
+      - name: ccache stats
+        if: always()
+        shell: bash
+        run: ccache --show-stats || true
+
+      - name: Save ccache
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ${{ steps.ccache-restore.outputs.cache-primary-key }}
+
+  ios:
+    needs: changes
+    if: needs.changes.outputs.plan == 'full'
+    timeout-minutes: 90
+    # The self-hosted Mac, as the macOS build (a fork PR's on hosted macos-15).
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.CI_MAC_BUILD_LABELS || '"macos-15"') || 'macos-15' }}
+    env:
+      CCACHE_COMPRESSLEVEL: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install deps
+        run: |
+          command -v ccache >/dev/null 2>&1 || brew install ccache
+          command -v ninja >/dev/null 2>&1 || brew install ninja
+          mkdir -p .cache/ccache
+          echo "CCACHE_DIR=${{ github.workspace }}/.cache/ccache" >> "$GITHUB_ENV"
+      - name: Restore ccache
+        id: ccache-restore
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ios-ccache-v1-${{ hashFiles('CMakeLists.txt', 'cmake/**/*.cmake', '.github/workflows/build.yml') }}-${{ github.sha }}
+          restore-keys: |
+            ios-ccache-v1-${{ hashFiles('CMakeLists.txt', 'cmake/**/*.cmake', '.github/workflows/build.yml') }}-
+            ios-ccache-v1-
+      - name: Configure (iOS device, no tests)
+        run: |
+          cmake -S . -B build-ios -G Ninja \
+            -DCMAKE_SYSTEM_NAME=iOS \
+            -DCMAKE_OSX_SYSROOT=iphoneos \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DPP_MEDIA_BUILD_TESTS=OFF \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+      - name: Build
+        run: cmake --build build-ios
+      - name: Save ccache
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ${{ steps.ccache-restore.outputs.cache-primary-key }}
+
+  android:
+    needs: changes
+    if: needs.changes.outputs.plan == 'full'
+    timeout-minutes: 90
+    runs-on: ubuntu-24.04
+    env:
+      CCACHE_COMPRESSLEVEL: 5
+      CCACHE_COMPILERCHECK: string:android-ndk-r28.0.13004108
+    steps:
+      - uses: actions/checkout@v7
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'ndk;28.0.13004108'
+      - name: Install deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ccache ninja-build
+          mkdir -p .cache/ccache
+          echo "CCACHE_DIR=${{ github.workspace }}/.cache/ccache" >> "$GITHUB_ENV"
+      - name: Restore ccache
+        id: ccache-restore
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: android-ccache-v1-${{ hashFiles('CMakeLists.txt', 'cmake/**/*.cmake', '.github/workflows/build.yml') }}-${{ github.sha }}
+          restore-keys: |
+            android-ccache-v1-${{ hashFiles('CMakeLists.txt', 'cmake/**/*.cmake', '.github/workflows/build.yml') }}-
+            android-ccache-v1-
+      - name: Configure (arm64-v8a, API 24 as the app's, no tests)
+        run: |
+          cmake -S . -B build-android -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_SDK_ROOT/ndk/28.0.13004108/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-24 \
+            -DANDROID_STL=c++_static \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DPP_MEDIA_BUILD_TESTS=OFF \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+      - name: Build
+        run: cmake --build build-android
+      - name: Save ccache
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ${{ steps.ccache-restore.outputs.cache-primary-key }}
+
+  # The whole ctest on an ASan+UBSan+LSan build (cmake/Sanitizers.cmake), on a full run. Its own
+  # ccache (sanitized objects differ from Release ones).
+  sanitizers:
+    needs: changes
+    if: needs.changes.outputs.plan == 'full'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      CCACHE_COMPRESSLEVEL: 5
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Linux deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ccache clang ninja-build libx11-dev libxext-dev libxcursor-dev libxinerama-dev libxi-dev libxrandr-dev libxfixes-dev libxrender-dev libxss-dev libgl-dev libdbus-1-dev libpulse-dev libasound2-dev libva-dev
+
+      - name: ccache directory and key
+        run: |
+          mkdir -p .cache/ccache
+          echo "CCACHE_DIR=${{ github.workspace }}/.cache/ccache" >> "$GITHUB_ENV"
+          echo "PP_RUNNER_IMAGE=${ImageOS:-self-hosted}-${ImageVersion:-none}" >> "$GITHUB_ENV"
+
+      - name: Restore ccache
+        id: ccache-restore
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: Linux-sanitizers-ccache-v1-${{ env.PP_RUNNER_IMAGE }}-${{ hashFiles('CMakeLists.txt', 'cmake/**/*.cmake', '.github/workflows/build.yml') }}-${{ github.sha }}
+          restore-keys: |
+            Linux-sanitizers-ccache-v1-${{ env.PP_RUNNER_IMAGE }}-${{ hashFiles('CMakeLists.txt', 'cmake/**/*.cmake', '.github/workflows/build.yml') }}-
+            Linux-sanitizers-ccache-v1-${{ env.PP_RUNNER_IMAGE }}-
+
+      - name: Configure
+        run: |
+          ccache --zero-stats || true
+          cmake -B build -S . -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+            -DPP_SANITIZE=address,undefined \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+
+      - name: Build
+        run: cmake --build build
+
+      - name: Test
+        env:
+          # Leaks too (LeakSanitizer, on by default on Linux); what is not reported is listed in the file.
+          ASAN_OPTIONS: detect_leaks=1
+          LSAN_OPTIONS: suppressions=${{ github.workspace }}/cmake/lsan-suppressions.txt
+          UBSAN_OPTIONS: print_stacktrace=1
+        # As the build job's: the full matrix and the long sequences are run by hand.
+        run: ctest --test-dir build -j --output-on-failure --timeout 900 -LE "matrix-full|ar4-random"
+
+      - name: ccache stats
+        if: always()
+        run: ccache --show-stats || true
+
+      - name: Save ccache
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ${{ steps.ccache-restore.outputs.cache-primary-key }}
+
+  # A product that adds this repository the documented way (docs/BUILD.md; pp-specs cpp-source-layout CS019), with its own
+  # googletest: built and run, then configured again with this repository's tests on, and once with the types alone.
+  consumer:
+    needs: changes
+    if: needs.changes.outputs.plan == 'full'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Linux deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libx11-dev libxext-dev libxcursor-dev libxinerama-dev libxi-dev libxrandr-dev libxfixes-dev libxrender-dev libxss-dev libgl-dev libdbus-1-dev libpulse-dev libasound2-dev libva-dev
+      - name: Configure, build and run the consumer
+        run: |
+          cmake -S cmake/consumers/basic -B build-consumer -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-consumer --target pp_media_consumer
+          ./build-consumer/pp_media_consumer
+      - name: Configure it with this repository's tests on
+        run: |
+          cmake -S cmake/consumers/basic -B build-consumer-tests -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DPP_MEDIA_BUILD_TESTS=ON
+      - name: Configure and build it with the types alone
+        run: |
+          cmake -S cmake/consumers/basic -B build-consumer-types -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DPP_MEDIA_TYPES_ONLY=ON
+          cmake --build build-consumer-types --target pp_media_consumer
+          ./build-consumer-types/pp_media_consumer
+
+  # The run checked against its plan: each planned job passed, each unplanned one was skipped. A job planned yet skipped
+  # (a skip passed down where none was meant) or run when not planned fails it. Named by the run's state (see the top of
+  # this file): `required`, the one check branch protection names, never comes from a draft plan. A cancelled run's
+  # `draft` is skipped (a draft's run is cancelled when it is marked ready, and nothing names `draft` after); a cancelled
+  # run's `required` still runs and fails, as a skipped required check would count as passed.
+  required:
+    name: ${{ github.event.pull_request.draft && !contains(github.event.pull_request.labels.*.name, 'ci-full') && 'draft' || 'required' }}
+    if: ${{ always() && !(cancelled() && github.event.pull_request.draft && !contains(github.event.pull_request.labels.*.name, 'ci-full')) }}
+    needs: [lint, changes, build, sanitizers, ios, android, consumer]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Every job ran as planned
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+          PLAN: ${{ needs.changes.outputs.plan }}
+          STATE: ${{ github.event.pull_request.draft && !contains(github.event.pull_request.labels.*.name, 'ci-full') && 'draft' || 'required' }}
+        run: |
+          echo "Plan: ${PLAN:-unknown}; check named $STATE"
+          case "$PLAN" in
+            none) planned='lint changes' ;;
+            draft) planned='lint changes build' ;;
+            full) planned='lint changes build sanitizers ios android consumer' ;;
+            *) echo "::error::changes gave no plan"; exit 1 ;;
+          esac
+          if [ "$PLAN" = draft ] && [ "$STATE" != draft ]; then
+            echo "::error::a draft plan must not report as required"; exit 1
+          fi
+          if [ "$PLAN" = full ] && [ "$STATE" != required ]; then
+            echo "::error::a full plan reports as required"; exit 1
+          fi
+          echo "$RESULTS" | jq -r --arg planned "$planned" '
+            ($planned | split(" ")) as $p
+            | to_entries[]
+            | (if (.key | IN($p[])) then "success" else "skipped" end) as $want
+            | "\(.key): \(.value.result) (planned: \($want))"'
+          echo "$RESULTS" | jq -e --arg planned "$planned" '
+            ($planned | split(" ")) as $p
+            | to_entries
+            | all(.value.result == (if (.key | IN($p[])) then "success" else "skipped" end))' >/dev/null || {
+            echo "::error::a job did not run as planned"; exit 1
+          }

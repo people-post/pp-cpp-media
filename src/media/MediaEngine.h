@@ -56,7 +56,7 @@ public:
 
   /**
    * An encoded media packet and the session's send function: media's headless common layer holds them
-   * (common/media_engine/MediaPacket.h, live-sessions S3), so a live session's legs carry them without this engine.
+   * (types/MediaPacket.h, live-sessions S3), so a live session's legs carry them without this engine.
    */
   using MediaPacket = ::pp::media::MediaPacket;
   using PacketSendFn = MediaPacketSendFn;
