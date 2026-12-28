@@ -1,16 +1,15 @@
 # A minimal project that adds pp-cpp-media the documented way (docs/BUILD.md), after its own googletest, as a project
 # outside pp would (pp-specs cpp-source-layout CS019). CI configures, builds and runs it; with -DPP_MEDIA_BUILD_TESTS=ON
 # it also checks that pp-cpp-media's tests take this googletest instead of adding a second one, and with
-# -DPP_MEDIA_TYPES_ONLY=ON that the types come without SDL and Opus.
+# -DPP_MEDIA_TYPES_ONLY=ON that the types come without SDL and Opus. The ios job builds it for a phone.
 #
 #   cmake -S cmake/consumers/basic -B build-consumer [-DPP_CPP_MEDIA_DIR=<checkout>]
 
 cmake_minimum_required(VERSION 3.24)
-if(CMAKE_HOST_APPLE)
-  project(pp_media_consumer LANGUAGES C CXX OBJCXX) # media's Apple devices are Objective-C++
-else()
-  project(pp_media_consumer LANGUAGES C CXX)
-endif()
+# C and C++ alone, on Apple too, where this project has an Objective-C++ file of its own (apple.mm): CMake builds it as
+# C++ (Clang goes by the .mm) as long as nothing below enables OBJCXX. A subdirectory that did would leave this folder
+# without the rule for it.
+project(pp_media_consumer LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -42,6 +41,10 @@ if(NOT _gtest_src MATCHES "/_deps/googletest-src")
 endif()
 
 add_executable(pp_media_consumer main.cpp)
+if(APPLE)
+  target_sources(pp_media_consumer PRIVATE apple.mm)
+  target_link_libraries(pp_media_consumer PRIVATE "-framework Foundation")
+endif()
 if(PP_MEDIA_TYPES_ONLY)
   foreach(_left_out pp_media Opus::opus SDL3::SDL3)
     if(TARGET ${_left_out})
