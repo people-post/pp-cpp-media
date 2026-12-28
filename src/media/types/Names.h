@@ -7,4 +7,5 @@
 #include "common/ResultOrError.hpp"
 #include "common/Utilities.h"
 
+// Named here so that a consumer's `using namespace ::pp::media` compiles whichever of these headers it includes.
 namespace pp::media {} // namespace pp::media

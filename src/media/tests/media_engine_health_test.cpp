@@ -7,8 +7,7 @@ namespace pp::media {
 namespace {
 
 // SetSkipDeviceOpenForTest(true) must short-circuit OpenAudioDevices() before it ever touches VoiceProcessingIo::Open()
-// or an SDL device (constructed here in modules/calls/lib/media/tests because pp_media — and so pp_media_test — already
-// links MediaEngine.cpp; no real mic/speaker is opened).
+// or an SDL device: no real microphone or speaker is opened.
 TEST(MediaEngineHealthTest, SkipDeviceOpenReportsNoAudioIo) {
   MediaEngine engine;
   engine.SetSkipDeviceOpenForTest(true);
