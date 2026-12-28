@@ -12,9 +12,9 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR AND CMAKE_HOST_APPLE AND N
   set(CMAKE_OSX_DEPLOYMENT_TARGET "14.0" CACHE STRING "Minimum macOS version for linked binaries")
 endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "iOS" OR (CMAKE_HOST_APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "Android"))
-  project(pp-cpp-media VERSION 0.0.0 LANGUAGES C CXX OBJCXX) # the Apple devices are Objective-C++
+  project(pp-cpp-media VERSION 1.0.0 LANGUAGES C CXX OBJCXX) # the Apple devices are Objective-C++
 else()
-  project(pp-cpp-media VERSION 0.0.0 LANGUAGES C CXX)
+  project(pp-cpp-media VERSION 1.0.0 LANGUAGES C CXX)
 endif()
 
 set(CMAKE_CXX_STANDARD 20)
