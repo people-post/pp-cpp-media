@@ -17,6 +17,9 @@ MediaEngine.h
 VideoYuv.h
 VideoLevelProfile.h
 VideoCodecUnavailable.h
+# The engine as a live session drives it (types/IMediaSessionEngine.h), and how many remote videos this device decodes.
+MediaEngineAdapter.h
+RemoteVideoLimit.h
 # What the diagnostics read: the device's vitals and the media threads' CPU.
 DeviceVitals.h
 ThreadCpu.h
@@ -25,6 +28,10 @@ ThreadCpu.h
 PlatformLog.h
 WavFile.h
 AndroidPlatform_Android.h
+# What a consumer's own tests use beside testing/: the platform's half of the audio session, which an emulated phone
+# stands in for, and which test tone a stream carries.
+AudioSessionPlatform.h
+HearingMeter.h
 
 [composition]
 # The media host the app's start makes (per platform), and the synthetic camera its probes drive.
