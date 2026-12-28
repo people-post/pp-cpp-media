@@ -1,5 +1,5 @@
-# What an app may include of media beyond types/ and testing/ (checked by scripts/check/check_module_interface.py). It
-# moves with the module: its public surface.
+# What a consumer may include of media beyond types/ and testing/: its public surface (docs/RELEASE.md). A consumer's
+# own check can read it.
 
 [app]
 # The devices: who holds the microphone, speaker and camera (leases), the OS audio session and its owner, the
