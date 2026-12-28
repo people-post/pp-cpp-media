@@ -1,5 +1,6 @@
 # What a consumer may include of media beyond types/ and testing/: its public surface (docs/RELEASE.md). A consumer's
-# own check can read it.
+# own check can read it. [app]: any of its code; [composition]: what starts it; [testing]: its tests and its test tools
+# alone, as the headers under testing/.
 
 [app]
 # The devices: who holds the microphone, speaker and camera (leases), the OS audio session and its owner, the
@@ -28,12 +29,13 @@ ThreadCpu.h
 PlatformLog.h
 WavFile.h
 AndroidPlatform_Android.h
-# What a consumer's own tests use beside testing/: the platform's half of the audio session, which an emulated phone
-# stands in for, and which test tone a stream carries.
-AudioSessionPlatform.h
-HearingMeter.h
 
 [composition]
 # The media host the app's start makes (per platform), and the synthetic camera its probes drive.
 MediaHost.h
 SyntheticVideo.h
+
+[testing]
+# The platform's half of the audio session, which an emulated phone stands in for, and which test tone a stream carries.
+AudioSessionPlatform.h
+HearingMeter.h

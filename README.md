@@ -19,7 +19,8 @@ It builds on [pp-cpp-common](https://github.com/people-post/pp-cpp-common),
 | `pp_media_testing` | for tests: devices that fail, hang or fall silent on request, emulated phones, call rigs (`PP_MEDIA_TESTING`) |
 
 Headers are included as `"media/…"`, in `namespace pp::media`. What a consumer may include is `types/`, `testing/` and
-what [`src/media/interface.txt`](src/media/interface.txt) names; anything else may change without notice.
+what [`src/media/interface.txt`](src/media/interface.txt) names; anything else may change without notice. `testing/` and
+the file's `[testing]` section are for tests alone.
 
 | Platform | Audio and camera | Video codec (H264) |
 |---|---|---|
