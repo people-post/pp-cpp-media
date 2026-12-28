@@ -50,6 +50,8 @@ Pin a release tag (do not track `main`) and link `pp::media` or `pp::media_types
 
 ## Versions
 
+- **v1.0.1**: inside another project, Objective-C++ is as that project has it: the Apple files build as its own `.mm`
+  files do. No source changes.
 - **v1.0.0**: media as it was in the repository it came from (pp-specs `programs/dependency-graph` DG013), with its
   history: the same include paths, names, targets and behaviour. A build cannot hold both copies.
 

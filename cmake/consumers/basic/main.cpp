@@ -6,7 +6,16 @@
 
 #include <cstdio>
 
+#ifdef __APPLE__
+bool AppleFileBuilt(); // apple.mm
+#endif
+
 int main() {
+#ifdef __APPLE__
+  if (!AppleFileBuilt()) {
+    return 1;
+  }
+#endif
   const pp::media::MediaTargets targets;
   if (targets.audio_bps != pp::media::MediaTargets::kDefaultAudioBps) {
     return 1;
