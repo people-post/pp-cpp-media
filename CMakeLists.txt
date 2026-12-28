@@ -11,8 +11,12 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR AND CMAKE_HOST_APPLE AND N
    "iOS|Android" AND NOT CMAKE_OSX_DEPLOYMENT_TARGET)
   set(CMAKE_OSX_DEPLOYMENT_TARGET "14.0" CACHE STRING "Minimum macOS version for linked binaries")
 endif()
-if(CMAKE_SYSTEM_NAME STREQUAL "iOS" OR (CMAKE_HOST_APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "Android"))
-  project(pp-cpp-media VERSION 1.0.0 LANGUAGES C CXX OBJCXX) # the Apple devices are Objective-C++
+# The Apple devices are Objective-C++: as OBJCXX in this repository's own builds, inside another project as its root
+# builds its .mm files (OBJCXX where it enables that, else C++). Never enabled from here in another project's build:
+# CMake would give every .mm of that build to OBJCXX, whose rules only this folder would have.
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR AND
+   (CMAKE_SYSTEM_NAME STREQUAL "iOS" OR (CMAKE_HOST_APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "Android")))
+  project(pp-cpp-media VERSION 1.0.0 LANGUAGES C CXX OBJCXX)
 else()
   project(pp-cpp-media VERSION 1.0.0 LANGUAGES C CXX)
 endif()

@@ -46,7 +46,8 @@ target_link_libraries(your_target PRIVATE pp::media)
 What it needs and what it reads:
 
 - **CMake** 3.24 or newer.
-- **Languages:** C and C++ (`project()` must enable both), and on Apple Objective-C++ (`OBJCXX`). **C++20**.
+- **Languages:** C and C++ (`project()` must enable both). **C++20**. On Apple the `.mm` files build as the consumer's
+  own do: as `OBJCXX` where its root enables that, else as C++. No language is enabled here for it.
 - **The libraries below it:** pp-cpp-common, pp-cpp-mesh-types, and unless `PP_MEDIA_TYPES_ONLY` pp-cpp-sdl and
   pp-cpp-third-party (its Opus, from v1.3.0). A build that already has one keeps its own; a build that pinned one first
   (`pp_pin`) keeps its tag; otherwise the pins here are fetched.
@@ -60,7 +61,7 @@ What it needs and what it reads:
 
 CI's `consumer` job builds and runs [`cmake/consumers/basic`](../cmake/consumers/basic/CMakeLists.txt), a project that
 defines its own googletest first and then adds this repository this way; it configures it again with the tests on, and
-builds it with the types alone.
+builds it with the types alone. The `ios` job builds it for a phone.
 
 ## Pins
 
