@@ -78,6 +78,21 @@ public:
     return v;
   }
   void SkipBits(int n) { (void)ReadBits(n); }
+  /** more_rbsp_data() (§ 7.2): bits are left before the last 1 bit, which ends the header. */
+  bool More() const {
+    size_t end = size_;
+    while (end > 0 && data_[end - 1] == 0) {
+      --end;
+    }
+    if (end == 0) {
+      return false;
+    }
+    int stop = 7;
+    while (((data_[end - 1] >> (7 - stop)) & 1u) == 0) {
+      --stop;
+    }
+    return bits_read_ < (end - 1) * 8 + static_cast<size_t>(stop);
+  }
 
 private:
   uint32_t ReadBit() {
@@ -102,8 +117,6 @@ private:
   bool ok_ = true;
 };
 
-/** The largest width or height read: a generous real-world ceiling. */
-constexpr int kMaxReasonableDimension = 16384;
 /** The most reference indices of a list (§ 7.4.2.2: num_ref_idx_active_minus1 up to 31, for fields). */
 constexpr int kMaxRefIdxMinus1 = 31;
 /** More reference marking operations than one picture has use for: each of 32 fields unmarked and made long-term. */
@@ -213,8 +226,8 @@ bool ParseSpsRbsp(const uint8_t* rbsp, size_t size, ParsedSps& out) {
   }
   out.max_num_ref_frames = br.ReadUeUpTo(16);
   br.SkipBits(1); // gaps
-  out.pic_width_in_mbs_minus1 = br.ReadUeUpTo(kMaxReasonableDimension / 16 - 1);
-  out.pic_height_in_map_units_minus1 = br.ReadUeUpTo(kMaxReasonableDimension / 16 - 1);
+  out.pic_width_in_mbs_minus1 = br.ReadUeUpTo(kDecodedLongSideMax / 16 - 1);
+  out.pic_height_in_map_units_minus1 = br.ReadUeUpTo(kDecodedLongSideMax / 16 - 1);
   out.frame_mbs_only_flag = static_cast<int>(br.ReadBits(1));
   if (!out.frame_mbs_only_flag) {
     br.SkipBits(1);
@@ -222,42 +235,36 @@ bool ParseSpsRbsp(const uint8_t* rbsp, size_t size, ParsedSps& out) {
   out.direct_8x8_inference_flag = static_cast<int>(br.ReadBits(1));
   out.frame_cropping_flag = static_cast<int>(br.ReadBits(1));
   if (out.frame_cropping_flag) {
-    out.crop_left = br.ReadUeUpTo(kMaxReasonableDimension);
-    out.crop_right = br.ReadUeUpTo(kMaxReasonableDimension);
-    out.crop_top = br.ReadUeUpTo(kMaxReasonableDimension);
-    out.crop_bottom = br.ReadUeUpTo(kMaxReasonableDimension);
+    out.crop_left = br.ReadUeUpTo(kDecodedLongSideMax);
+    out.crop_right = br.ReadUeUpTo(kDecodedLongSideMax);
+    out.crop_top = br.ReadUeUpTo(kDecodedLongSideMax);
+    out.crop_bottom = br.ReadUeUpTo(kDecodedLongSideMax);
   }
   if (!br.Ok()) {
     return false;
   }
-  // pic_width_in_mbs_minus1 / pic_height_in_map_units_minus1 / crop_* are peer-controlled ue(v) values
-  // (up to ~4 billion each): compute in int64_t and bound the result to a generous real-world ceiling,
-  // so a hostile SPS cannot overflow the int math into a bogus width/height.
-  const int64_t width_mbs = static_cast<int64_t>(out.pic_width_in_mbs_minus1) + 1;
-  const int64_t height_mbs =
-      (static_cast<int64_t>(out.pic_height_in_map_units_minus1) + 1) * (2 - out.frame_mbs_only_flag);
-  const int64_t coded_width = width_mbs * 16;
-  const int64_t coded_height = height_mbs * 16;
-  if (coded_width <= 0 || coded_height <= 0 || coded_width > kMaxReasonableDimension ||
-      coded_height > kMaxReasonableDimension) {
+  // Each number is at most the longest side: no sum or product below leaves an int.
+  const int coded_width = (out.pic_width_in_mbs_minus1 + 1) * 16;
+  const int coded_height = (out.pic_height_in_map_units_minus1 + 1) * (2 - out.frame_mbs_only_flag) * 16;
+  if (!DecodesPictureOf(coded_width, coded_height)) {
     return false;
   }
-  int64_t width = coded_width;
-  int64_t height = coded_height;
+  int width = coded_width;
+  int height = coded_height;
   if (out.frame_cropping_flag) {
-    const int64_t crop_unit_x = (out.chroma_format_idc == 1 || out.chroma_format_idc == 2) ? 2 : 1;
-    const int64_t crop_unit_y =
+    const int crop_unit_x = (out.chroma_format_idc == 1 || out.chroma_format_idc == 2) ? 2 : 1;
+    const int crop_unit_y =
         (out.chroma_format_idc == 1) ? (2 * (2 - out.frame_mbs_only_flag)) : (2 - out.frame_mbs_only_flag);
-    width -= (static_cast<int64_t>(out.crop_left) + out.crop_right) * crop_unit_x;
-    height -= (static_cast<int64_t>(out.crop_top) + out.crop_bottom) * crop_unit_y;
+    width -= (out.crop_left + out.crop_right) * crop_unit_x;
+    height -= (out.crop_top + out.crop_bottom) * crop_unit_y;
   }
   if (width <= 0 || height <= 0) {
     return false;
   }
-  out.coded_width = static_cast<int>(coded_width);
-  out.coded_height = static_cast<int>(coded_height);
-  out.width = static_cast<int>(width);
-  out.height = static_cast<int>(height);
+  out.coded_width = coded_width;
+  out.coded_height = coded_height;
+  out.width = width;
+  out.height = height;
   return true;
 }
 
@@ -283,27 +290,17 @@ bool ParsePpsRbsp(const uint8_t* rbsp, size_t size, ParsedPps& out) {
   out.deblocking_filter_control_present_flag = static_cast<int>(br.ReadBits(1));
   out.constrained_intra_pred_flag = static_cast<int>(br.ReadBits(1));
   out.redundant_pic_cnt_present_flag = static_cast<int>(br.ReadBits(1));
-  if (!br.Ok()) {
-    return false;
-  }
-  // Optional High-profile more_rbsp_data() tail. VideoToolbox Baseline PPS is often
-  // 3 payload bytes ending in rbsp_trailing_bits (0x80). Comparing against the full NAL
-  // size (including the header byte) falsely treated that trailing byte as
-  // transform_8x8_mode_flag=1 → VA High profile + black frames with a tiny corner scrap.
+  // The High profiles' end of a PPS, when it is there (§ 7.3.2.2).
   out.transform_8x8_mode_flag = 0;
   out.second_chroma_qp_index_offset = out.chroma_qp_index_offset;
-  const size_t payload_size = size - 1;
-  const size_t consumed_bytes = (br.BitsRead() + 7) / 8;
-  if (consumed_bytes + 1 < payload_size) {
+  if (br.Ok() && br.More()) {
     out.transform_8x8_mode_flag = static_cast<int>(br.ReadBits(1));
-    if (br.Ok() && br.ReadBits(1) == 0) {
-      const int second = br.ReadSeIn(-12, 12);
-      if (br.Ok()) {
-        out.second_chroma_qp_index_offset = second;
-      }
+    if (br.ReadBits(1)) {
+      return false; // scaling lists not handled
     }
+    out.second_chroma_qp_index_offset = br.ReadSeIn(-12, 12);
   }
-  return true;
+  return br.Ok();
 }
 
 bool ParseSliceHeader(const uint8_t* rbsp, size_t size, const ParsedSps& sps, const ParsedPps& pps, bool idr,
@@ -371,17 +368,7 @@ bool ParseSliceHeader(const uint8_t* rbsp, size_t size, const ParsedSps& sps, co
   if (idr) {
     br.SkipBits(1); // no_output_of_prior_pics_flag
     br.SkipBits(1); // long_term_reference_flag
-  } else if (out.slice_type != 2) {
-    // adaptive_ref_pic_marking_mode_flag for non-IDR ref NALs — present when nal_ref_idc != 0
-    // Caller only feeds ref slices from typical WebRTC CBP; skip if flag set with MMCO.
-    // We detect nal_ref via idr/non-idr type; non-IDR slices from encoder are refs.
-    // For nal_ref_idc: read from original NAL header byte.
-  }
-  // Re-parse marking using nal_ref_idc from first byte.
-  // Simpler path: for CBP I/P with no MMCO, adaptive flag is 0.
-  // The bits above for idr already consumed dec_ref_pic_marking.
-  // For non-IDR P with nal_ref_idc!=0 we still need adaptive_ref_pic_marking_mode_flag.
-  if (!idr) {
+  } else {          // dec_ref_pic_marking() of a picture others refer to
     const int nal_ref_idc = (rbsp[0] >> 5) & 0x3;
     if (nal_ref_idc != 0) {
       if (br.ReadBits(1)) {
@@ -393,19 +380,11 @@ bool ParseSliceHeader(const uint8_t* rbsp, size_t size, const ParsedSps& sps, co
           if (op > 6 || i == kMaxMarkingOperations) {
             return false;
           }
-          if (op == 1 || op == 3) {
+          // Two numbers for 3, none for 5, one for each other (§ 7.3.3.3).
+          if (op != 5) {
             (void)br.ReadUe();
           }
-          if (op == 2) {
-            (void)br.ReadUe();
-          }
-          if (op == 3 || op == 6) {
-            (void)br.ReadUe();
-          }
-          if (op == 4) {
-            (void)br.ReadUe();
-          }
-          if (op == 5) {
+          if (op == 3) {
             (void)br.ReadUe();
           }
         }

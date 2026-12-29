@@ -158,8 +158,7 @@ struct VaCaps {
 // VideoToolbox (and some MFTs) may emit Main/High even when CBP was requested.
 // Pick the tightest VA profile that can accept the bitstream.
 VAProfile SelectDecodeProfile(const VaCaps& caps, const ParsedSps& sps, const ParsedPps& pps) {
-  // Honor SPS profile_idc. Do not upgrade Baseline solely because PPS more_rbsp_data was
-  // misread (VideoToolbox CBP PPS ends with rbsp_trailing 0x80).
+  // The SPS's profile_idc decides: a Baseline stream is never taken for High by its PPS.
   const bool needs_high = sps.profile_idc == 100 || sps.profile_idc == 110 || sps.profile_idc == 122 ||
                           sps.profile_idc == 244 || (pps.transform_8x8_mode_flag != 0 && sps.profile_idc >= 100);
   const bool needs_main = needs_high || sps.profile_idc == 77 || pps.entropy_coding_mode_flag != 0;

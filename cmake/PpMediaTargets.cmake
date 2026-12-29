@@ -55,3 +55,12 @@ function(pp_media_add_tests target)
     gtest_discover_tests(${target} DISCOVERY_MODE PRE_TEST TEST_FILTER "${_filter}" PROPERTIES LABELS "${_label}")
   endforeach()
 endfunction()
+
+# A fuzz target of a decoder of outside bytes (pp-specs cpp-source-layout CS027; docs/BUILD.md § Fuzz targets), from a
+# tests/CMakeLists.txt: target pp_media_fuzz_<kind>, source fuzz/<kind>_fuzz.cpp, seeds fuzz/<kind>/. Built by
+# pp-cpp-common's pp_fuzz_target(): libFuzzer in the fuzz build (-DPP_FUZZ=ON), a replay of the seeds in every other.
+function(pp_media_add_fuzz_target kind)
+  set(_name pp_media_fuzz_${kind})
+  pp_fuzz_target(${_name} SOURCES fuzz/${kind}_fuzz.cpp LINK pp_media SEEDS fuzz/${kind})
+  pp_media_apply_warnings(${_name})
+endfunction()

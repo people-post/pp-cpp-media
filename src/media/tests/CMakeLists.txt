@@ -19,3 +19,6 @@ pp_media_add_tests(
   LABELLED_FILTER "IosFull/*:AndroidFull/*:FaultsFull/*" "AudioSequenceRandom.*"
   LABEL matrix-full ar4-random
   LIBS "$<$<PLATFORM_ID:Darwin>:-framework Foundation>")
+
+# The decoder of a peer's bytes that this repository has itself (docs/BUILD.md § Fuzz targets).
+pp_media_add_fuzz_target(h264_access_unit)
