@@ -38,7 +38,7 @@ Add the repository's root at a release tag (pp-specs
 include(FetchContent)
 FetchContent_Declare(pp_cpp_media
   GIT_REPOSITORY https://github.com/people-post/pp-cpp-media.git
-  GIT_TAG v1.0.2)
+  GIT_TAG v1.1.0)
 FetchContent_MakeAvailable(pp_cpp_media)   # or add_subdirectory(<checkout>), or pp_pin + pp_pin_make_available
 target_link_libraries(your_target PRIVATE pp::media)
 ```
