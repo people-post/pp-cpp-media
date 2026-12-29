@@ -78,7 +78,7 @@ the pinned tag (`scripts/check_common_cmake_copies.sh`); a change to it goes to 
 |--------|------|--------|------------|
 | Docs only (`*.md`, `docs/`, `projects/`, `LICENSE`) | none | nothing (lint runs) | `draft` on a draft PR, else `required` |
 | A draft PR | draft | Linux | `draft` |
-| A PR marked ready, a draft labelled `ci-full`, a push to main, a tag, a manual run | full | Linux, macOS, Windows, iOS, Android, the sanitizers, the consumer | `required` |
+| A PR marked ready, a draft labelled `ci-full`, a push to main, a tag, a manual run | full | Linux, macOS, Windows, iOS, Android, the sanitizers, the fuzz target, the consumer | `required` |
 
 Branch protection reads `required`, which a draft plan never reports: marking a draft ready runs again. The last job
 checks the run against its plan: a planned job that was skipped fails it.
@@ -88,8 +88,8 @@ checks the run against its plan: a planned job that was skipped fails it.
 What a peer sent is read by the platform's decoder; the H.264 headers this repository reads itself first (`H264Headers.h`)
 have a fuzz target beside their tests (pp-specs cpp-source-layout CS027), made by `pp_media_add_fuzz_target()`
 (`cmake/PpMediaTargets.cmake`): `pp_media_fuzz_<kind>`, its source `tests/fuzz/<kind>_fuzz.cpp`, its seeds
-`tests/fuzz/<kind>/`. Every ordinary build replays the seeds as a test, on every platform that runs tests. The fuzz
-build tries new inputs too; an input that found a fault stays as a seed, named for what it found.
+`tests/fuzz/<kind>/`. In CI's `fuzz` job it runs its seeds and then a fixed number of inputs from a fixed seed; in every
+other build it replays its seeds as a test. An input that found a fault stays as a seed, named for what it found.
 
 ```sh
 cmake -S . -B build-fuzz -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
