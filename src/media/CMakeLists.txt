@@ -29,6 +29,7 @@ if(NOT PP_MEDIA_TYPES_ONLY)
       CameraModeChoice.h
       DecodeStallPolicy.h
       GuardedVideoCodec.cpp
+      H264Headers.cpp
       HearingMeter.cpp
       IosAudioSession.cpp
       MediaDeviceArbiter.cpp
