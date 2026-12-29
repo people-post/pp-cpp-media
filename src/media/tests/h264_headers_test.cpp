@@ -1,6 +1,7 @@
 // The H.264 headers a decoder reads itself (H264Headers.h): what real encoders write, each number at the ends of its
 // range in the standard and past them, and input that ends anywhere.
 #include "media/H264Headers.h"
+#include "media/VideoLevelProfile.h"
 
 #include <gtest/gtest.h>
 
@@ -68,6 +69,8 @@ struct Sps {
   uint32_t ref_frames = 1;
   uint32_t width_mbs_minus1 = 39;
   uint32_t height_mbs_minus1 = 22;
+  /** Pictures of whole frames; fields otherwise, whose height is written halved. */
+  bool frames = true;
   uint32_t crop_left = 0;
   uint32_t crop_right = 0;
   uint32_t crop_top = 0;
@@ -92,7 +95,11 @@ struct Sps {
         bits.Se(1);
       }
     }
-    bits.Ue(ref_frames).U(0, 1).Ue(width_mbs_minus1).Ue(height_mbs_minus1).U(1, 1).U(1, 1).U(1, 1);
+    bits.Ue(ref_frames).U(0, 1).Ue(width_mbs_minus1).Ue(height_mbs_minus1).U(frames ? 1 : 0, 1);
+    if (!frames) {
+      bits.U(0, 1);
+    }
+    bits.U(1, 1).U(1, 1);
     return bits.Ue(crop_left).Ue(crop_right).Ue(crop_top).Ue(crop_bottom).U(0, 1).Done();
   }
 };
@@ -169,7 +176,10 @@ struct Slice {
       }
       bits.U(1, 1);
       for (int i = 0; i < markings; ++i) {
-        bits.Ue(marking).Ue(0);
+        bits.Ue(marking);
+        for (int numbers = marking == 5 ? 0 : marking == 3 ? 2 : 1; numbers > 0; --numbers) {
+          bits.Ue(7);
+        }
       }
       bits.Ue(0);
     } else {
@@ -275,6 +285,9 @@ TEST(H264HeadersTest, WhatRealEncodersWriteIsRead) {
   ParsedPps pps;
   ASSERT_TRUE(ParsePpsRbsp(pps_nal.data(), pps_nal.size(), pps));
   EXPECT_EQ(pps.entropy_coding_mode_flag, 1);
+  EXPECT_EQ(pps.transform_8x8_mode_flag, 1) << "x264's High uses it";
+  EXPECT_EQ(pps.chroma_qp_index_offset, -2);
+  EXPECT_EQ(pps.second_chroma_qp_index_offset, -2);
 }
 
 TEST(H264HeadersTest, AnSpsIsReadAsWritten) {
@@ -296,8 +309,41 @@ TEST(H264HeadersTest, EachNumberOfAnSpsKeepsToItsRange) {
   UpTo("order count bits", 12, Sps{}, &Sps::poc_bits_minus4);
   UpTo("order count cycle", 255, Sps{.poc_type = 1}, &Sps::poc_cycle);
   UpTo("reference frames", 16, Sps{}, &Sps::ref_frames);
-  UpTo("width", 1023, Sps{}, &Sps::width_mbs_minus1);
-  UpTo("height", 1023, Sps{}, &Sps::height_mbs_minus1);
+  UpTo("width", 119, Sps{}, &Sps::width_mbs_minus1);
+  UpTo("height", 119, Sps{}, &Sps::height_mbs_minus1);
+}
+
+// What is decoded is the largest picture sent, either way round, and no larger.
+TEST(H264HeadersTest, APictureLargerThanTheLargestSentIsRefused) {
+  for (int level = 0; level <= 255; ++level) {
+    const VideoLevelProfile sent = ProfileForVideoLevel(static_cast<uint8_t>(level));
+    const int width = (sent.width + 15) / 16 * 16;
+    const int height = (sent.height + 15) / 16 * 16;
+    EXPECT_TRUE(DecodesPictureOf(width, height)) << level;
+    EXPECT_TRUE(DecodesPictureOf(height, width)) << level;
+  }
+  const auto of = [](const uint32_t width_mbs, const uint32_t height_mbs) {
+    return Reads(Sps{.width_mbs_minus1 = width_mbs - 1, .height_mbs_minus1 = height_mbs - 1});
+  };
+  EXPECT_TRUE(of(120, 68));
+  EXPECT_TRUE(of(68, 120));
+  EXPECT_FALSE(of(120, 69));
+  EXPECT_FALSE(of(69, 120));
+  EXPECT_FALSE(of(121, 1));
+  EXPECT_FALSE(of(1, 121));
+
+  const auto of_fields = [](const uint32_t height_mbs) {
+    return Sps{.width_mbs_minus1 = 119, .height_mbs_minus1 = height_mbs - 1, .frames = false, .crop_bottom = 2};
+  };
+  const ParsedSps fields = SpsOf(of_fields(34));
+  EXPECT_EQ(fields.coded_height, 1088);
+  EXPECT_EQ(fields.height, 1080);
+  EXPECT_FALSE(Reads(of_fields(35)));
+  constexpr int kMost = 2147483647;
+  for (const int none : {0, -1, -kMost, kMost}) {
+    EXPECT_FALSE(DecodesPictureOf(none, 640)) << none;
+    EXPECT_FALSE(DecodesPictureOf(640, none)) << none;
+  }
 }
 
 // The picture is never larger than what is decoded, and never empty.
@@ -382,6 +428,19 @@ TEST(H264HeadersTest, AListIsChangedAtMostOnceForEachReference) {
   }
 }
 
+// What comes after them is read where it is: each kind of marking has the numbers the standard gives it.
+TEST(H264HeadersTest, WhatFollowsTheMarkingsIsReadInItsPlace) {
+  for (uint32_t kind = 1; kind <= 6; ++kind) {
+    const Slice slice{.markings = 3, .marking = kind, .qp_delta = -5, .deblock = 0, .alpha = 3, .beta = -3};
+    ParsedSliceHeader read;
+    ASSERT_TRUE(Read(slice, read)) << kind;
+    EXPECT_EQ(read.slice_qp_delta, -5) << kind;
+    EXPECT_EQ(read.slice_alpha_c0_offset_div2, 3) << kind;
+    EXPECT_EQ(read.slice_beta_offset_div2, -3) << kind;
+    EXPECT_EQ(read.header_bit_size, slice.WriteBits().Used()) << kind;
+  }
+}
+
 TEST(H264HeadersTest, TheMarkingsOfAPictureAreBounded) {
   EXPECT_TRUE(Reads(Slice{.markings = 66}));
   EXPECT_FALSE(Reads(Slice{.markings = 67}));
@@ -422,23 +481,36 @@ TEST(H264HeadersTest, AHeaderCutAnywhereIsRefused) {
   }
 }
 
-// The PPS's optional end: without it, or with a second chroma offset out of its range, that offset is the first.
+// The PPS's optional end (§ 7.3.2.2): there when bits are left before the last 1 bit, whatever zeros follow that one.
 TEST(H264HeadersTest, ThePpsTailIsReadWhenItIsThere) {
-  const auto with_tail = [](const std::function<void(Bits&)>& tail) {
+  const auto with_tail = [](const std::function<void(Bits&)>& tail,
+                            const size_t zeros = 0) -> std::optional<ParsedPps> {
     Bits bits;
     bits.U(0x68, 8).Ue(0).Ue(0).U(0, 2).Ue(0).Ue(0).Ue(0).U(0, 3).Se(0).Se(0).Se(-2).U(4, 3);
     tail(bits);
-    const Bytes bytes = bits.Done();
+    Bytes bytes = bits.Done();
+    bytes.resize(bytes.size() + zeros);
     ParsedPps read;
-    EXPECT_TRUE(ParsePpsRbsp(bytes.data(), bytes.size(), read));
-    return read;
+    return ParsePpsRbsp(bytes.data(), bytes.size(), read) ? std::optional(read) : std::nullopt;
   };
-  EXPECT_EQ(with_tail([](Bits&) {}).second_chroma_qp_index_offset, -2);
-  for (const int second : {-kSeMost, -13, -12, 0, 12, 13, kSeMost}) {
-    const ParsedPps read = with_tail([second](Bits& bits) { bits.U(1, 1).U(0, 1).Se(second).U(0, 16); });
-    EXPECT_EQ(read.transform_8x8_mode_flag, 1) << second;
-    EXPECT_EQ(read.second_chroma_qp_index_offset, second >= -12 && second <= 12 ? second : -2) << second;
+  for (const size_t zeros : {0U, 1U, 3U}) {
+    const auto none = with_tail([](Bits&) {}, zeros);
+    ASSERT_TRUE(none) << zeros;
+    EXPECT_EQ(none->transform_8x8_mode_flag, 0) << zeros;
+    EXPECT_EQ(none->second_chroma_qp_index_offset, -2) << zeros;
+    for (const uint32_t flag : {0U, 1U}) {
+      const auto read = with_tail([flag](Bits& bits) { bits.U(flag, 1).U(0, 1).Se(3); }, zeros);
+      ASSERT_TRUE(read) << zeros;
+      EXPECT_EQ(read->transform_8x8_mode_flag, static_cast<int>(flag)) << zeros;
+      EXPECT_EQ(read->second_chroma_qp_index_offset, 3) << zeros;
+    }
   }
+  for (const int second : {-kSeMost, -13, -12, 0, 12, 13, kSeMost}) {
+    const auto read = with_tail([second](Bits& bits) { bits.U(1, 1).U(0, 1).Se(second); });
+    EXPECT_EQ(read.has_value(), second >= -12 && second <= 12) << second;
+  }
+  EXPECT_FALSE(with_tail([](Bits& bits) { bits.U(1, 1).U(1, 1).Se(0); })) << "scaling lists are not handled";
+  EXPECT_FALSE(with_tail([](Bits& bits) { bits.U(1, 1); })) << "a tail that ends inside";
 }
 
 TEST(H264HeadersTest, NalUnitsAreFoundBetweenStartCodes) {

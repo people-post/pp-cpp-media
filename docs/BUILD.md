@@ -38,7 +38,7 @@ Add the repository's root at a release tag (pp-specs
 include(FetchContent)
 FetchContent_Declare(pp_cpp_media
   GIT_REPOSITORY https://github.com/people-post/pp-cpp-media.git
-  GIT_TAG v1.0.2)
+  GIT_TAG v1.1.0)
 FetchContent_MakeAvailable(pp_cpp_media)   # or add_subdirectory(<checkout>), or pp_pin + pp_pin_make_available
 target_link_libraries(your_target PRIVATE pp::media)
 ```
@@ -82,6 +82,28 @@ the pinned tag (`scripts/check_common_cmake_copies.sh`); a change to it goes to 
 
 Branch protection reads `required`, which a draft plan never reports: marking a draft ready runs again. The last job
 checks the run against its plan: a planned job that was skipped fails it.
+
+## Fuzz targets
+
+What a peer sent is read by the platform's decoder; the H.264 headers this repository reads itself first (`H264Headers.h`)
+have a fuzz target beside their tests (pp-specs cpp-source-layout CS027), made by `pp_media_add_fuzz_target()`
+(`cmake/PpMediaTargets.cmake`): `pp_media_fuzz_<kind>`, its source `tests/fuzz/<kind>_fuzz.cpp`, its seeds
+`tests/fuzz/<kind>/`. Every ordinary build replays the seeds as a test, on every platform that runs tests. The fuzz
+build tries new inputs too; an input that found a fault stays as a seed, named for what it found.
+
+```sh
+cmake -S . -B build-fuzz -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+  -DCMAKE_C_FLAGS=-fsanitize=fuzzer-no-link -DCMAKE_CXX_FLAGS=-fsanitize=fuzzer-no-link \
+  -DPP_FUZZ=ON -DPP_SANITIZE=address,undefined
+cmake --build build-fuzz --target pp_fuzz_targets
+ctest --test-dir build-fuzz -L fuzz --output-on-failure
+```
+
+`PP_FUZZ_SEARCH_SECONDS=<n>` for that `ctest` searches n seconds from a new seed instead.
+
+| Target | Decodes | Who can send it |
+|--------|---------|-----------------|
+| `pp_media_fuzz_h264_access_unit` | an access unit's NAL units, parameter sets and slice headers | anyone whose video this device shows |
 
 ## Sanitizer builds
 

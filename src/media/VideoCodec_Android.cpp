@@ -1,5 +1,6 @@
 #include "media/DecodeStallPolicy.h"
 #include "media/types/IVideoCodec.h"
+#include "media/H264Headers.h"
 #include "media/VideoCodecOs.h"
 #include "media/VideoYuv.h"
 
@@ -87,225 +88,6 @@ std::string CodecName(AMediaCodec* codec) {
   std::string out(name);
   release_name(codec, name);
   return out;
-}
-
-struct AnnexBNal {
-  const uint8_t* data = nullptr;
-  size_t size = 0;
-  int type = 0;
-};
-
-size_t FindStartCode(const uint8_t* data, size_t size, size_t from, size_t* start_code_len) {
-  for (size_t i = from; i + 3 <= size; ++i) {
-    if (data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1) {
-      *start_code_len = 3;
-      return i;
-    }
-    if (i + 4 <= size && data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 0 && data[i + 3] == 1) {
-      *start_code_len = 4;
-      return i;
-    }
-  }
-  *start_code_len = 0;
-  return size;
-}
-
-std::vector<AnnexBNal> ParseAnnexB(const uint8_t* data, size_t size) {
-  std::vector<AnnexBNal> nals;
-  size_t start_code_len = 0;
-  size_t pos = FindStartCode(data, size, 0, &start_code_len);
-  while (pos < size) {
-    const size_t nal_start = pos + start_code_len;
-    size_t next_start_code_len = 0;
-    const size_t next_pos = FindStartCode(data, size, nal_start, &next_start_code_len);
-    if (next_pos > nal_start) {
-      AnnexBNal nal;
-      nal.data = data + nal_start;
-      nal.size = next_pos - nal_start;
-      nal.type = nal.data[0] & 0x1F;
-      nals.push_back(nal);
-    }
-    pos = next_pos;
-    start_code_len = next_start_code_len;
-  }
-  return nals;
-}
-
-void AppendStartCodeAndNal(std::vector<uint8_t>& out, const uint8_t* data, size_t size) {
-  static const uint8_t kStartCode[4] = {0, 0, 0, 1};
-  out.insert(out.end(), kStartCode, kStartCode + 4);
-  out.insert(out.end(), data, data + size);
-}
-
-// Minimal Exp-Golomb bit reader for SPS dimension extraction.
-class BitReader {
-public:
-  BitReader(const uint8_t* data, size_t size) : data_(data), size_(size) {}
-
-  bool Ok() const { return !error_; }
-
-  uint32_t ReadBits(int n) {
-    uint32_t v = 0;
-    for (int i = 0; i < n; ++i) {
-      if (bit_pos_ / 8 >= size_) {
-        error_ = true;
-        return 0;
-      }
-      const uint8_t byte = data_[bit_pos_ / 8];
-      const int bit = 7 - static_cast<int>(bit_pos_ % 8);
-      v = (v << 1) | static_cast<uint32_t>((byte >> bit) & 1);
-      ++bit_pos_;
-    }
-    return v;
-  }
-
-  uint32_t ReadUe() {
-    int zeros = 0;
-    while (Ok() && ReadBits(1) == 0) {
-      ++zeros;
-      if (zeros > 31) {
-        error_ = true;
-        return 0;
-      }
-    }
-    if (!Ok()) {
-      return 0;
-    }
-    if (zeros == 0) {
-      return 0;
-    }
-    return (1u << zeros) - 1u + ReadBits(zeros);
-  }
-
-  int32_t ReadSe() {
-    const uint32_t v = ReadUe();
-    if (!Ok()) {
-      return 0;
-    }
-    const int32_t n = static_cast<int32_t>(v);
-    return (n % 2 == 0) ? -(n / 2) : ((n + 1) / 2);
-  }
-
-  void SkipBits(int n) { (void)ReadBits(n); }
-
-private:
-  const uint8_t* data_ = nullptr;
-  size_t size_ = 0;
-  size_t bit_pos_ = 0;
-  bool error_ = false;
-};
-
-std::vector<uint8_t> StripEmulationPrevention(const uint8_t* data, size_t size) {
-  std::vector<uint8_t> out;
-  out.reserve(size);
-  for (size_t i = 0; i < size; ++i) {
-    if (i + 2 < size && data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 3) {
-      out.push_back(0);
-      out.push_back(0);
-      i += 2;
-      continue;
-    }
-    out.push_back(data[i]);
-  }
-  return out;
-}
-
-// Qualcomm OMX.qcom.video.decoder.avc rejects configure without width/height
-// (ACodec configureCodec → -38 / OMX_ErrorUndefined). Parse from SPS.
-bool ParseSpsDimensions(const uint8_t* sps_nal, size_t sps_size, int& width, int& height) {
-  if (!sps_nal || sps_size < 4) {
-    return false;
-  }
-  const std::vector<uint8_t> rbsp = StripEmulationPrevention(sps_nal, sps_size);
-  if (rbsp.size() < 4) {
-    return false;
-  }
-  BitReader br(rbsp.data() + 1, rbsp.size() - 1); // skip NAL header
-  const int profile_idc = static_cast<int>(br.ReadBits(8));
-  br.SkipBits(8);       // constraint flags
-  (void)br.ReadBits(8); // level_idc
-  (void)br.ReadUe();    // sps id
-  int chroma_format_idc = 1;
-  if (profile_idc == 100 || profile_idc == 110 || profile_idc == 122 || profile_idc == 244 || profile_idc == 44 ||
-      profile_idc == 83 || profile_idc == 86 || profile_idc == 118 || profile_idc == 128 || profile_idc == 138 ||
-      profile_idc == 139 || profile_idc == 134) {
-    chroma_format_idc = static_cast<int>(br.ReadUe());
-    if (chroma_format_idc == 3) {
-      br.SkipBits(1);
-    }
-    (void)br.ReadUe(); // bit_depth_luma
-    (void)br.ReadUe(); // bit_depth_chroma
-    br.SkipBits(1);    // qpprime_y_zero_transform_bypass
-    if (br.ReadBits(1)) {
-      return false; // scaling matrix unsupported here
-    }
-  }
-  (void)br.ReadUe(); // log2_max_frame_num
-  const int poc_type = static_cast<int>(br.ReadUe());
-  if (poc_type == 0) {
-    (void)br.ReadUe();
-  } else if (poc_type == 1) {
-    br.SkipBits(1);
-    (void)br.ReadSe();
-    (void)br.ReadSe();
-    const uint32_t n = br.ReadUe();
-    // num_ref_frames_in_pic_order_cnt_cycle is a peer-controlled ue(v) (up to ~4 billion); the
-    // spec caps it at 255, and the bitstream cannot possibly contain that many entries anyway —
-    // bound it so a hostile SPS can't force a multi-billion-iteration loop.
-    if (n > 255) {
-      return false;
-    }
-    for (uint32_t i = 0; i < n; ++i) {
-      (void)br.ReadSe();
-    }
-  }
-  (void)br.ReadUe(); // max_num_ref_frames
-  br.SkipBits(1);    // gaps_in_frame_num
-  const int pic_width_in_mbs_minus1 = static_cast<int>(br.ReadUe());
-  const int pic_height_in_map_units_minus1 = static_cast<int>(br.ReadUe());
-  const int frame_mbs_only_flag = static_cast<int>(br.ReadBits(1));
-  if (!frame_mbs_only_flag) {
-    br.SkipBits(1);
-  }
-  br.SkipBits(1); // direct_8x8_inference
-  const int frame_cropping_flag = static_cast<int>(br.ReadBits(1));
-  int crop_left = 0;
-  int crop_right = 0;
-  int crop_top = 0;
-  int crop_bottom = 0;
-  if (frame_cropping_flag) {
-    crop_left = static_cast<int>(br.ReadUe());
-    crop_right = static_cast<int>(br.ReadUe());
-    crop_top = static_cast<int>(br.ReadUe());
-    crop_bottom = static_cast<int>(br.ReadUe());
-  }
-  if (!br.Ok()) {
-    return false;
-  }
-  // pic_width_in_mbs_minus1 / pic_height_in_map_units_minus1 / crop_* are peer-controlled ue(v)
-  // values (up to ~4 billion each); do the whole computation in int64_t and bound the result to
-  // a generous real-world resolution ceiling, so a hostile SPS can't overflow the `int` math
-  // below into a bogus (or negative-then-cast-huge) width/height.
-  constexpr int64_t kMaxReasonableDimension = 16384;
-  const int64_t width_mbs = static_cast<int64_t>(pic_width_in_mbs_minus1) + 1;
-  const int64_t height_mbs = (static_cast<int64_t>(pic_height_in_map_units_minus1) + 1) * (2 - frame_mbs_only_flag);
-  int64_t wide = width_mbs * 16;
-  int64_t tall = height_mbs * 16;
-  if (wide <= 0 || tall <= 0 || wide > kMaxReasonableDimension || tall > kMaxReasonableDimension) {
-    return false;
-  }
-  if (frame_cropping_flag) {
-    const int64_t crop_unit_x = (chroma_format_idc == 1 || chroma_format_idc == 2) ? 2 : 1;
-    const int64_t crop_unit_y = (chroma_format_idc == 1) ? (2 * (2 - frame_mbs_only_flag)) : (2 - frame_mbs_only_flag);
-    wide -= (static_cast<int64_t>(crop_left) + crop_right) * crop_unit_x;
-    tall -= (static_cast<int64_t>(crop_top) + crop_bottom) * crop_unit_y;
-  }
-  if (wide <= 0 || tall <= 0 || wide > kMaxReasonableDimension || tall > kMaxReasonableDimension) {
-    return false;
-  }
-  width = static_cast<int>(wide);
-  height = static_cast<int>(tall);
-  return true;
 }
 
 std::vector<uint8_t> ToAnnexB(const uint8_t* data, size_t size) {
@@ -672,11 +454,14 @@ Roe<void> AndroidVideoCodec::EnsureDecoderConfigured(const uint8_t* sps, size_t 
     decoder_ = nullptr;
   }
 
-  int width = 0;
-  int height = 0;
-  if (!ParseSpsDimensions(sps, sps_size, width, height)) {
-    return Error("failed to parse H264 SPS dimensions for MediaCodec");
+  // Before a decoder is made: a picture this build does not decode never reaches one.
+  const std::vector<uint8_t> rbsp = NalToRbsp(sps, sps_size);
+  ParsedSps parsed;
+  if (!ParseSpsRbsp(rbsp.data(), rbsp.size(), parsed)) {
+    return Error("H264 SPS not read, or of a picture larger than what is decoded");
   }
+  const int width = parsed.width;
+  const int height = parsed.height;
 
   decoder_ = AMediaCodec_createDecoderByType("video/avc");
   if (!decoder_) {

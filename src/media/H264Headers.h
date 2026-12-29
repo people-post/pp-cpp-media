@@ -3,12 +3,30 @@
 #include <cstddef>
 #include <cstdint>
 #include <vector>
+#include "media/VideoLevelProfile.h"
 
 /**
- * A peer's H.264 bytes as a decoder that parses them itself needs them (VA-API's): the NAL units of an access unit and
- * the headers in them (ITU-T H.264 § 7.3).
+ * A peer's H.264 bytes as a decoder needs them: the NAL units of an access unit (Linux, Android and Apple cut it
+ * themselves), the size of its picture (Android's is told it) and the headers in them (VA-API's parses none), ITU-T H.264
+ * § 7.3.
  */
 namespace pp::media {
+
+constexpr int InWholeMacroblocks(const int side) {
+  return (side + 15) / 16 * 16;
+}
+
+/**
+ * The largest picture decoded, in whole macroblocks and either way round: the largest one sent (VideoLevelProfile.h). A
+ * larger one is refused before the platform's decoder makes room for it, so the sender's video is not seen here; the
+ * sound and everyone else's video go on.
+ */
+inline constexpr int kDecodedLongSideMax = InWholeMacroblocks(LargestVideoSent().long_side);
+inline constexpr int kDecodedShortSideMax = InWholeMacroblocks(LargestVideoSent().short_side);
+constexpr bool DecodesPictureOf(const int width, const int height) {
+  return width > 0 && height > 0 && (width > height ? width : height) <= kDecodedLongSideMax &&
+         (width > height ? height : width) <= kDecodedShortSideMax;
+}
 
 /** One NAL unit, pointing into the bytes it was found in; `type` is its nal_unit_type. */
 struct AnnexBNal {
@@ -88,7 +106,8 @@ struct ParsedSliceHeader {
 
 /**
  * Each: false when `rbsp` does not hold the header (it ends inside it, or a number is outside its range in the standard),
- * or holds one this decoder does not handle.
+ * or holds one that is not handled: an SPS of a picture that is not decoded (DecodesPictureOf), scaling lists, slice
+ * groups, weighted prediction.
  */
 bool ParseSpsRbsp(const uint8_t* rbsp, size_t size, ParsedSps& out);
 bool ParsePpsRbsp(const uint8_t* rbsp, size_t size, ParsedPps& out);

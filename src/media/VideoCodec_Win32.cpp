@@ -1,4 +1,5 @@
 #include "media/types/IVideoCodec.h"
+#include "media/H264Headers.h"
 #include "media/VideoCodecOs.h"
 #include "media/VideoCodecUnavailable.h"
 #include "media/VideoYuv.h"
@@ -774,12 +775,18 @@ bool MediaFoundationVideoCodec::RenegotiateDecoderOutputType() {
       if (FAILED(candidate->GetGUID(MF_MT_SUBTYPE, &subtype)) || subtype != wanted) {
         continue;
       }
+      UINT32 width = 0;
+      UINT32 height = 0;
+      const bool sized =
+          SUCCEEDED(MFGetAttributeSize(candidate.Get(), MF_MT_FRAME_SIZE, &width, &height)) && width && height;
+      if (sized && (width > kDecodedLongSideMax || height > kDecodedLongSideMax ||
+                    !DecodesPictureOf(static_cast<int>(width), static_cast<int>(height)))) {
+        return false;
+      }
       if (FAILED(decoder_->SetOutputType(0, candidate.Get(), 0))) {
         continue;
       }
-      UINT32 width = 0;
-      UINT32 height = 0;
-      if (SUCCEEDED(MFGetAttributeSize(candidate.Get(), MF_MT_FRAME_SIZE, &width, &height)) && width && height) {
+      if (sized) {
         decode_width_ = static_cast<int>(width);
         decode_height_ = static_cast<int>(height);
       }

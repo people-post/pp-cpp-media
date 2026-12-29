@@ -1,4 +1,5 @@
 #include "media/types/IVideoCodec.h"
+#include "media/H264Headers.h"
 #include "media/VideoCodecOs.h"
 #include "media/VideoCodecUnavailable.h"
 
@@ -34,56 +35,6 @@ int32_t EstimateBitrateBps(int width, int height, int fps) {
       static_cast<double>(width) * static_cast<double>(height) * static_cast<double>(std::max(fps, 1)) * 0.07;
   const double clamped = std::clamp(raw, static_cast<double>(kMinBitrateBps), static_cast<double>(kMaxBitrateBps));
   return static_cast<int32_t>(clamped);
-}
-
-// ---- Annex-B parsing -------------------------------------------------
-
-struct AnnexBNal {
-  const uint8_t* data;
-  size_t size;
-  int type;
-};
-
-size_t FindStartCode(const uint8_t* data, size_t size, size_t from, size_t* start_code_len) {
-  for (size_t i = from; i + 3 <= size; ++i) {
-    if (data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1) {
-      *start_code_len = 3;
-      return i;
-    }
-    if (i + 4 <= size && data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 0 && data[i + 3] == 1) {
-      *start_code_len = 4;
-      return i;
-    }
-  }
-  *start_code_len = 0;
-  return size;
-}
-
-std::vector<AnnexBNal> ParseAnnexB(const uint8_t* data, size_t size) {
-  std::vector<AnnexBNal> nals;
-  size_t start_code_len = 0;
-  size_t pos = FindStartCode(data, size, 0, &start_code_len);
-  while (pos < size) {
-    const size_t nal_start = pos + start_code_len;
-    size_t next_start_code_len = 0;
-    const size_t next_pos = FindStartCode(data, size, nal_start, &next_start_code_len);
-    if (next_pos > nal_start) {
-      AnnexBNal nal;
-      nal.data = data + nal_start;
-      nal.size = next_pos - nal_start;
-      nal.type = nal.data[0] & 0x1F;
-      nals.push_back(nal);
-    }
-    pos = next_pos;
-    start_code_len = next_start_code_len;
-  }
-  return nals;
-}
-
-void AppendStartCodeAndNal(std::vector<uint8_t>& out, const uint8_t* data, size_t size) {
-  static const uint8_t kStartCode[4] = {0, 0, 0, 1};
-  out.insert(out.end(), kStartCode, kStartCode + 4);
-  out.insert(out.end(), data, data + size);
 }
 
 // ---- Pixel format conversion ------------------------------------------
@@ -466,6 +417,12 @@ bool VideoToolboxVideoCodec::EnsureDecompressionSession(const uint8_t* sps, size
     error_out = "failed to build H264 format description from SPS/PPS";
     return false;
   }
+  const CMVideoDimensions dims = CMVideoFormatDescriptionGetDimensions(format);
+  if (!DecodesPictureOf(dims.width, dims.height)) {
+    CFRelease(format);
+    error_out = "H264 picture larger than what is decoded";
+    return false;
+  }
 
   CFMutableDictionaryRef dest_attrs = CFDictionaryCreateMutable(kCFAllocatorDefault, 0, &kCFTypeDictionaryKeyCallBacks,
                                                                 &kCFTypeDictionaryValueCallBacks);
@@ -499,7 +456,6 @@ bool VideoToolboxVideoCodec::EnsureDecompressionSession(const uint8_t* sps, size
   cached_sps_.assign(sps, sps + sps_size);
   cached_pps_.assign(pps, pps + pps_size);
 
-  const CMVideoDimensions dims = CMVideoFormatDescriptionGetDimensions(format);
   decode_width_ = dims.width;
   decode_height_ = dims.height;
   return true;

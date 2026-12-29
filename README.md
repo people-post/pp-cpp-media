@@ -50,6 +50,9 @@ Pin a release tag (do not track `main`) and link `pp::media` or `pp::media_types
 
 ## Versions
 
+- **v1.1.0**: one reader of H.264 headers for Linux, Android and Apple, with a fuzz target. A picture larger than the
+  largest one sent (1920x1080, either way round) is not decoded, so a later version that sends a larger one needs the
+  receiver's word first (its caps): this version and later refuse it. High profile video decodes right on Linux.
 - **v1.0.2**: the Linux video decoder holds each number of an H.264 header to its range in the standard, and refuses a
   header with one outside it.
 - **v1.0.1**: inside another project, Objective-C++ is as that project has it: the Apple files build as its own `.mm`
