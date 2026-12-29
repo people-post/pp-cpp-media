@@ -16,9 +16,9 @@ endif()
 # CMake would give every .mm of that build to OBJCXX, whose rules only this folder would have.
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR AND
    (CMAKE_SYSTEM_NAME STREQUAL "iOS" OR (CMAKE_HOST_APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "Android")))
-  project(pp-cpp-media VERSION 1.0.2 LANGUAGES C CXX OBJCXX)
+  project(pp-cpp-media VERSION 1.1.0 LANGUAGES C CXX OBJCXX)
 else()
-  project(pp-cpp-media VERSION 1.0.2 LANGUAGES C CXX)
+  project(pp-cpp-media VERSION 1.1.0 LANGUAGES C CXX)
 endif()
 
 set(CMAKE_CXX_STANDARD 20)
