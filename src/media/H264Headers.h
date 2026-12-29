@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <vector>
+#include "media/VideoLevelProfile.h"
 
 /**
  * A peer's H.264 bytes as a decoder needs them: the NAL units of an access unit (Linux, Android and Apple cut it
@@ -11,13 +12,17 @@
  */
 namespace pp::media {
 
+constexpr int InWholeMacroblocks(const int side) {
+  return (side + 15) / 16 * 16;
+}
+
 /**
- * The largest picture decoded, in whole macroblocks and either way round: the largest one sent, 1920x1080
- * (VideoLevelProfile.h). A larger one is refused before the platform's decoder makes room for it, so the sender's video
- * is not seen here; the sound and everyone else's video go on.
+ * The largest picture decoded, in whole macroblocks and either way round: the largest one sent (VideoLevelProfile.h). A
+ * larger one is refused before the platform's decoder makes room for it, so the sender's video is not seen here; the
+ * sound and everyone else's video go on.
  */
-inline constexpr int kDecodedLongSideMax = 1920;
-inline constexpr int kDecodedShortSideMax = 1088;
+inline constexpr int kDecodedLongSideMax = InWholeMacroblocks(LargestVideoSent().long_side);
+inline constexpr int kDecodedShortSideMax = InWholeMacroblocks(LargestVideoSent().short_side);
 constexpr bool DecodesPictureOf(const int width, const int height) {
   return width > 0 && height > 0 && (width > height ? width : height) <= kDecodedLongSideMax &&
          (width > height ? height : width) <= kDecodedShortSideMax;
