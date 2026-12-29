@@ -1,5 +1,7 @@
 #include "media/H264Headers.h"
 
+#include <algorithm>
+
 namespace pp::media {
 namespace {
 
@@ -57,6 +59,24 @@ public:
     }
     return static_cast<int32_t>((v + 1) / 2);
   }
+  /** A ue(v) of at most `max`, its range in the standard: a larger one is as input that ended (Ok()). */
+  int ReadUeUpTo(uint32_t max) {
+    const uint32_t v = ReadUe();
+    if (v > max) {
+      ok_ = false;
+      return 0;
+    }
+    return static_cast<int>(v);
+  }
+  /** An se(v) of `min` to `max`, likewise. */
+  int ReadSeIn(int min, int max) {
+    const int32_t v = ReadSe();
+    if (v < min || v > max) {
+      ok_ = false;
+      return 0;
+    }
+    return v;
+  }
   void SkipBits(int n) { (void)ReadBits(n); }
 
 private:
@@ -81,6 +101,28 @@ private:
   size_t bits_read_ = 0;
   bool ok_ = true;
 };
+
+/** The largest width or height read: a generous real-world ceiling. */
+constexpr int kMaxReasonableDimension = 16384;
+/** The most reference indices of a list (§ 7.4.2.2: num_ref_idx_active_minus1 up to 31, for fields). */
+constexpr int kMaxRefIdxMinus1 = 31;
+/** More reference marking operations than one picture has use for: each of 32 fields unmarked and made long-term. */
+constexpr int kMaxMarkingOperations = 66;
+
+/** ref_pic_list_modification() of a list of `entries` (§ 7.3.3.1): at most one change for each, then the end mark. */
+bool SkipRefPicListModification(BitReader& br, const int entries) {
+  for (int i = 0; i <= entries; ++i) {
+    const uint32_t idc = br.ReadUe();
+    if (!br.Ok() || idc > 3) {
+      return false;
+    }
+    if (idc == 3) {
+      return true;
+    }
+    (void)br.ReadUe();
+  }
+  return false;
+}
 
 } // namespace
 
@@ -134,27 +176,27 @@ bool ParseSpsRbsp(const uint8_t* rbsp, size_t size, ParsedSps& out) {
   out.profile_idc = static_cast<int>(br.ReadBits(8));
   br.SkipBits(8); // constraint flags + reserved
   out.level_idc = static_cast<int>(br.ReadBits(8));
-  (void)br.ReadUe(); // sps id
+  (void)br.ReadUeUpTo(31); // sps id
   out.chroma_format_idc = 1;
   if (out.profile_idc == 100 || out.profile_idc == 110 || out.profile_idc == 122 || out.profile_idc == 244 ||
       out.profile_idc == 44 || out.profile_idc == 83 || out.profile_idc == 86 || out.profile_idc == 118 ||
       out.profile_idc == 128 || out.profile_idc == 138 || out.profile_idc == 139 || out.profile_idc == 134) {
-    out.chroma_format_idc = static_cast<int>(br.ReadUe());
+    out.chroma_format_idc = br.ReadUeUpTo(3);
     if (out.chroma_format_idc == 3) {
       br.SkipBits(1);
     }
-    out.bit_depth_luma_minus8 = static_cast<int>(br.ReadUe());
-    out.bit_depth_chroma_minus8 = static_cast<int>(br.ReadUe());
+    out.bit_depth_luma_minus8 = br.ReadUeUpTo(6);
+    out.bit_depth_chroma_minus8 = br.ReadUeUpTo(6);
     br.SkipBits(1); // qpprime_y_zero_transform_bypass_flag
     if (br.ReadBits(1)) {
       return false; // scaling matrix not handled
     }
   }
-  out.log2_max_frame_num_minus4 = static_cast<int>(br.ReadUe());
-  out.pic_order_cnt_type = static_cast<int>(br.ReadUe());
+  out.log2_max_frame_num_minus4 = br.ReadUeUpTo(12);
+  out.pic_order_cnt_type = br.ReadUeUpTo(2);
   out.delta_pic_order_always_zero_flag = 0;
   if (out.pic_order_cnt_type == 0) {
-    out.log2_max_pic_order_cnt_lsb_minus4 = static_cast<int>(br.ReadUe());
+    out.log2_max_pic_order_cnt_lsb_minus4 = br.ReadUeUpTo(12);
   } else if (out.pic_order_cnt_type == 1) {
     out.delta_pic_order_always_zero_flag = static_cast<int>(br.ReadBits(1));
     (void)br.ReadSe();
@@ -169,10 +211,10 @@ bool ParseSpsRbsp(const uint8_t* rbsp, size_t size, ParsedSps& out) {
       (void)br.ReadSe();
     }
   }
-  out.max_num_ref_frames = static_cast<int>(br.ReadUe());
+  out.max_num_ref_frames = br.ReadUeUpTo(16);
   br.SkipBits(1); // gaps
-  out.pic_width_in_mbs_minus1 = static_cast<int>(br.ReadUe());
-  out.pic_height_in_map_units_minus1 = static_cast<int>(br.ReadUe());
+  out.pic_width_in_mbs_minus1 = br.ReadUeUpTo(kMaxReasonableDimension / 16 - 1);
+  out.pic_height_in_map_units_minus1 = br.ReadUeUpTo(kMaxReasonableDimension / 16 - 1);
   out.frame_mbs_only_flag = static_cast<int>(br.ReadBits(1));
   if (!out.frame_mbs_only_flag) {
     br.SkipBits(1);
@@ -180,10 +222,10 @@ bool ParseSpsRbsp(const uint8_t* rbsp, size_t size, ParsedSps& out) {
   out.direct_8x8_inference_flag = static_cast<int>(br.ReadBits(1));
   out.frame_cropping_flag = static_cast<int>(br.ReadBits(1));
   if (out.frame_cropping_flag) {
-    out.crop_left = static_cast<int>(br.ReadUe());
-    out.crop_right = static_cast<int>(br.ReadUe());
-    out.crop_top = static_cast<int>(br.ReadUe());
-    out.crop_bottom = static_cast<int>(br.ReadUe());
+    out.crop_left = br.ReadUeUpTo(kMaxReasonableDimension);
+    out.crop_right = br.ReadUeUpTo(kMaxReasonableDimension);
+    out.crop_top = br.ReadUeUpTo(kMaxReasonableDimension);
+    out.crop_bottom = br.ReadUeUpTo(kMaxReasonableDimension);
   }
   if (!br.Ok()) {
     return false;
@@ -191,7 +233,6 @@ bool ParseSpsRbsp(const uint8_t* rbsp, size_t size, ParsedSps& out) {
   // pic_width_in_mbs_minus1 / pic_height_in_map_units_minus1 / crop_* are peer-controlled ue(v) values
   // (up to ~4 billion each): compute in int64_t and bound the result to a generous real-world ceiling,
   // so a hostile SPS cannot overflow the int math into a bogus width/height.
-  constexpr int64_t kMaxReasonableDimension = 16384;
   const int64_t width_mbs = static_cast<int64_t>(out.pic_width_in_mbs_minus1) + 1;
   const int64_t height_mbs =
       (static_cast<int64_t>(out.pic_height_in_map_units_minus1) + 1) * (2 - out.frame_mbs_only_flag);
@@ -225,20 +266,20 @@ bool ParsePpsRbsp(const uint8_t* rbsp, size_t size, ParsedPps& out) {
     return false;
   }
   BitReader br(rbsp + 1, size - 1);
-  out.pic_parameter_set_id = static_cast<int>(br.ReadUe());
-  out.seq_parameter_set_id = static_cast<int>(br.ReadUe());
+  out.pic_parameter_set_id = br.ReadUeUpTo(255);
+  out.seq_parameter_set_id = br.ReadUeUpTo(31);
   out.entropy_coding_mode_flag = static_cast<int>(br.ReadBits(1));
   out.bottom_field_pic_order_in_frame_present_flag = static_cast<int>(br.ReadBits(1));
   if (br.ReadUe() != 0) {
     return false; // FMO unsupported
   }
-  out.num_ref_idx_l0_default_active_minus1 = static_cast<int>(br.ReadUe());
-  out.num_ref_idx_l1_default_active_minus1 = static_cast<int>(br.ReadUe());
+  out.num_ref_idx_l0_default_active_minus1 = br.ReadUeUpTo(kMaxRefIdxMinus1);
+  out.num_ref_idx_l1_default_active_minus1 = br.ReadUeUpTo(kMaxRefIdxMinus1);
   out.weighted_pred_flag = static_cast<int>(br.ReadBits(1));
   out.weighted_bipred_idc = static_cast<int>(br.ReadBits(2));
-  out.pic_init_qp_minus26 = br.ReadSe();
-  (void)br.ReadSe(); // qs
-  out.chroma_qp_index_offset = br.ReadSe();
+  out.pic_init_qp_minus26 = br.ReadSeIn(-62, 25);
+  (void)br.ReadSeIn(-26, 25); // qs
+  out.chroma_qp_index_offset = br.ReadSeIn(-12, 12);
   out.deblocking_filter_control_present_flag = static_cast<int>(br.ReadBits(1));
   out.constrained_intra_pred_flag = static_cast<int>(br.ReadBits(1));
   out.redundant_pic_cnt_present_flag = static_cast<int>(br.ReadBits(1));
@@ -256,7 +297,7 @@ bool ParsePpsRbsp(const uint8_t* rbsp, size_t size, ParsedPps& out) {
   if (consumed_bytes + 1 < payload_size) {
     out.transform_8x8_mode_flag = static_cast<int>(br.ReadBits(1));
     if (br.Ok() && br.ReadBits(1) == 0) {
-      const int32_t second = br.ReadSe();
+      const int second = br.ReadSeIn(-12, 12);
       if (br.Ok()) {
         out.second_chroma_qp_index_offset = second;
       }
@@ -273,9 +314,10 @@ bool ParseSliceHeader(const uint8_t* rbsp, size_t size, const ParsedSps& sps, co
   BitReader br(rbsp, size);
   br.SkipBits(8); // NAL header
   out.idr = idr;
-  out.first_mb_in_slice = static_cast<int>(br.ReadUe());
-  out.slice_type = static_cast<int>(br.ReadUe()) % 5;
-  out.pic_parameter_set_id = static_cast<int>(br.ReadUe());
+  const int picture_mbs = (sps.coded_width / 16) * (sps.coded_height / 16);
+  out.first_mb_in_slice = br.ReadUeUpTo(static_cast<uint32_t>(std::max(picture_mbs, 1) - 1));
+  out.slice_type = br.ReadUeUpTo(9) % 5;
+  out.pic_parameter_set_id = br.ReadUeUpTo(255);
   const int frame_num_bits = sps.log2_max_frame_num_minus4 + 4;
   out.frame_num = static_cast<int>(br.ReadBits(frame_num_bits));
   if (!sps.frame_mbs_only_flag) {
@@ -284,7 +326,7 @@ bool ParseSliceHeader(const uint8_t* rbsp, size_t size, const ParsedSps& sps, co
     }
   }
   if (idr) {
-    out.idr_pic_id = static_cast<int>(br.ReadUe());
+    out.idr_pic_id = br.ReadUeUpTo(65535);
   }
   if (sps.pic_order_cnt_type == 0) {
     const int poc_bits = sps.log2_max_pic_order_cnt_lsb_minus4 + 4;
@@ -299,7 +341,7 @@ bool ParseSliceHeader(const uint8_t* rbsp, size_t size, const ParsedSps& sps, co
     }
   }
   if (pps.redundant_pic_cnt_present_flag) {
-    (void)br.ReadUe();
+    (void)br.ReadUeUpTo(127);
   }
   if (out.slice_type == 1) { // B
     br.SkipBits(1);
@@ -309,41 +351,18 @@ bool ParseSliceHeader(const uint8_t* rbsp, size_t size, const ParsedSps& sps, co
   if (out.slice_type == 0 || out.slice_type == 1) { // P or B
     out.num_ref_idx_active_override_flag = static_cast<int>(br.ReadBits(1));
     if (out.num_ref_idx_active_override_flag) {
-      out.num_ref_idx_l0_active_minus1 = static_cast<int>(br.ReadUe());
+      out.num_ref_idx_l0_active_minus1 = br.ReadUeUpTo(kMaxRefIdxMinus1);
       if (out.slice_type == 1) {
-        out.num_ref_idx_l1_active_minus1 = static_cast<int>(br.ReadUe());
+        out.num_ref_idx_l1_active_minus1 = br.ReadUeUpTo(kMaxRefIdxMinus1);
       }
     }
     // ref_pic_list_modification — only modification_flag
-    if (br.ReadBits(1)) {
-      for (;;) {
-        const uint32_t idc = br.ReadUe();
-        if (idc == 3) {
-          break;
-        }
-        if (idc == 0 || idc == 1) {
-          (void)br.ReadUe();
-        } else if (idc == 2) {
-          (void)br.ReadUe();
-        } else {
-          return false;
-        }
-      }
+    if (br.ReadBits(1) && !SkipRefPicListModification(br, out.num_ref_idx_l0_active_minus1 + 1)) {
+      return false;
     }
-    if (out.slice_type == 1) {
-      if (br.ReadBits(1)) {
-        for (;;) {
-          const uint32_t idc = br.ReadUe();
-          if (idc == 3) {
-            break;
-          }
-          if (idc == 0 || idc == 1 || idc == 2) {
-            (void)br.ReadUe();
-          } else {
-            return false;
-          }
-        }
-      }
+    if (out.slice_type == 1 && br.ReadBits(1) &&
+        !SkipRefPicListModification(br, out.num_ref_idx_l1_active_minus1 + 1)) {
+      return false;
     }
   }
   if ((pps.weighted_pred_flag && out.slice_type == 0) || (pps.weighted_bipred_idc == 1 && out.slice_type == 1)) {
@@ -366,10 +385,13 @@ bool ParseSliceHeader(const uint8_t* rbsp, size_t size, const ParsedSps& sps, co
     const int nal_ref_idc = (rbsp[0] >> 5) & 0x3;
     if (nal_ref_idc != 0) {
       if (br.ReadBits(1)) {
-        for (;;) {
+        for (int i = 0;; ++i) {
           const uint32_t op = br.ReadUe();
           if (op == 0) {
             break;
+          }
+          if (op > 6 || i == kMaxMarkingOperations) {
+            return false;
           }
           if (op == 1 || op == 3) {
             (void)br.ReadUe();
@@ -391,14 +413,14 @@ bool ParseSliceHeader(const uint8_t* rbsp, size_t size, const ParsedSps& sps, co
     }
   }
   if (pps.entropy_coding_mode_flag && out.slice_type != 2) {
-    out.cabac_init_idc = static_cast<int>(br.ReadUe());
+    out.cabac_init_idc = br.ReadUeUpTo(2);
   }
-  out.slice_qp_delta = br.ReadSe();
+  out.slice_qp_delta = br.ReadSeIn(-87, 87);
   if (pps.deblocking_filter_control_present_flag) {
-    out.disable_deblocking_filter_idc = static_cast<int>(br.ReadUe());
+    out.disable_deblocking_filter_idc = br.ReadUeUpTo(2);
     if (out.disable_deblocking_filter_idc != 1) {
-      out.slice_alpha_c0_offset_div2 = br.ReadSe();
-      out.slice_beta_offset_div2 = br.ReadSe();
+      out.slice_alpha_c0_offset_div2 = br.ReadSeIn(-6, 6);
+      out.slice_beta_offset_div2 = br.ReadSeIn(-6, 6);
     }
   }
   if (!br.Ok()) {

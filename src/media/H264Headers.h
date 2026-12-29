@@ -86,7 +86,10 @@ struct ParsedSliceHeader {
   bool idr = false;
 };
 
-/** Each: false when `rbsp` does not hold the header, or one this decoder does not handle. */
+/**
+ * Each: false when `rbsp` does not hold the header (it ends inside it, or a number is outside its range in the standard),
+ * or holds one this decoder does not handle.
+ */
 bool ParseSpsRbsp(const uint8_t* rbsp, size_t size, ParsedSps& out);
 bool ParsePpsRbsp(const uint8_t* rbsp, size_t size, ParsedPps& out);
 bool ParseSliceHeader(const uint8_t* rbsp, size_t size, const ParsedSps& sps, const ParsedPps& pps, bool idr,
