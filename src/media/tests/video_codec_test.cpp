@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 #include "media/types/Names.h"
@@ -110,24 +111,34 @@ TEST(VideoCodecEncodeTest, NonAlignedFramesEncodeWithinBounds) {
   }
 }
 
+class VideoCodecDecodeSizeTest : public ::testing::TestWithParam<std::pair<int, int>> {};
+
 // What this host's encoder makes, this host's decoder shows: at its size, upright and on its side.
-TEST(VideoCodecDecodeTest, AnEncodedPictureIsShownAsItWas) {
-  for (const auto& [w, h] : std::vector<std::pair<int, int>>{{640, 360}, {360, 640}, {1920, 1080}}) {
-    const std::vector<EncodedAccessUnit> units = EncodedPictures(w, h, 30);
-    if (units.empty()) {
-      GTEST_SKIP() << "this host encodes no " << w << "x" << h << " H264";
-    }
-    const std::unique_ptr<IVideoCodec> decoder = CreatePlatformVideoCodec();
-    ASSERT_TRUE(decoder->ConfigureDecoder());
-    ExpectTheQuarterFrame(LastShown(*decoder, units), w, h);
+TEST_P(VideoCodecDecodeSizeTest, AnEncodedPictureIsShownAsItWas) {
+  const auto [width, height] = GetParam();
+  const std::vector<EncodedAccessUnit> units = EncodedPictures(width, height, 30);
+  if (units.empty()) {
+    ASSERT_FALSE(PP_EXPECTS_VIDEO_ENCODER) << "no H264 encoded";
+    GTEST_SKIP() << "this host encodes no H264 of this size";
   }
+  const std::unique_ptr<IVideoCodec> decoder = CreatePlatformVideoCodec();
+  ASSERT_TRUE(decoder->ConfigureDecoder());
+  ExpectTheQuarterFrame(LastShown(*decoder, units), width, height);
 }
+
+INSTANTIATE_TEST_SUITE_P(Sizes, VideoCodecDecodeSizeTest,
+                         ::testing::Values(std::pair{640, 360}, std::pair{360, 640}, std::pair{1920, 1080},
+                                           std::pair{1080, 1920}),
+                         [](const auto& size) {
+                           return std::to_string(size.param.first) + "x" + std::to_string(size.param.second);
+                         });
 
 // A picture larger than the largest one sent is not shown, and its sender's next one of a size that is sent, is.
 TEST(VideoCodecDecodeTest, APictureLargerThanTheLargestSentIsNotShown) {
   const std::vector<EncodedAccessUnit> larger = EncodedPictures(1920, 1200, 30);
   const std::vector<EncodedAccessUnit> sent = EncodedPictures(640, 360, 30);
   if (larger.empty() || sent.empty()) {
+    ASSERT_FALSE(PP_EXPECTS_VIDEO_ENCODER) << larger.size() << " and " << sent.size() << " pictures encoded";
     GTEST_SKIP() << "this host encodes no 1920x1200 H264";
   }
   const std::unique_ptr<IVideoCodec> decoder = CreatePlatformVideoCodec();
