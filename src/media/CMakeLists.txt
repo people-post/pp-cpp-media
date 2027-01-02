@@ -40,6 +40,7 @@ if(NOT PP_MEDIA_TYPES_ONLY)
       MediaThreadStage.cpp
       MicEndpoints.cpp
       NoiseSuppressor.cpp
+      PictureReadBack.cpp
       PlatformLog.cpp
       ReconcileMismatch.cpp
       ResumeRetryChain.cpp
