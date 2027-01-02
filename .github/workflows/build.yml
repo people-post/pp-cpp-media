@@ -34,8 +34,7 @@ jobs:
       - uses: actions/checkout@v7
       - name: Install ripgrep and clang-format 23.1.5
         run: |
-          sudo apt-get update
-          sudo apt-get install -y ripgrep
+          bash scripts/ci/apt_install.sh ripgrep
           pipx install clang-format==23.1.5
       - name: Includes (media builds on its own ground; SDL in the device backend and the platform files alone)
         run: python3 scripts/check_includes.py --self-test && python3 scripts/check_includes.py
@@ -127,8 +126,7 @@ jobs:
       - name: Install Linux deps
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y ccache ninja-build libx11-dev libxext-dev libxcursor-dev libxinerama-dev libxi-dev libxrandr-dev libxfixes-dev libxrender-dev libxss-dev libgl-dev libdbus-1-dev libpulse-dev libasound2-dev libva-dev
+          bash scripts/ci/apt_install.sh ccache ninja-build libx11-dev libxext-dev libxcursor-dev libxinerama-dev libxi-dev libxrandr-dev libxfixes-dev libxrender-dev libxss-dev libgl-dev libdbus-1-dev libpulse-dev libasound2-dev libva-dev
 
       # ccache on Windows: a pinned release kept in the Actions cache. It only speeds the build up.
       - name: Restore ccache tool (Windows)
@@ -303,8 +301,7 @@ jobs:
           packages: 'ndk;28.0.13004108'
       - name: Install deps
         run: |
-          sudo apt-get update
-          sudo apt-get install -y ccache ninja-build
+          bash scripts/ci/apt_install.sh ccache ninja-build
           mkdir -p .cache/ccache
           echo "CCACHE_DIR=${{ github.workspace }}/.cache/ccache" >> "$GITHUB_ENV"
       - name: Restore ccache
@@ -349,8 +346,7 @@ jobs:
 
       - name: Install Linux deps
         run: |
-          sudo apt-get update
-          sudo apt-get install -y ccache clang ninja-build libx11-dev libxext-dev libxcursor-dev libxinerama-dev libxi-dev libxrandr-dev libxfixes-dev libxrender-dev libxss-dev libgl-dev libdbus-1-dev libpulse-dev libasound2-dev libva-dev
+          bash scripts/ci/apt_install.sh ccache clang ninja-build libx11-dev libxext-dev libxcursor-dev libxinerama-dev libxi-dev libxrandr-dev libxfixes-dev libxrender-dev libxss-dev libgl-dev libdbus-1-dev libpulse-dev libasound2-dev libva-dev
 
       - name: ccache directory and key
         run: |
@@ -414,8 +410,7 @@ jobs:
 
       - name: Install Linux deps
         run: |
-          sudo apt-get update
-          sudo apt-get install -y ccache clang ninja-build libx11-dev libxext-dev libxcursor-dev libxinerama-dev libxi-dev libxrandr-dev libxfixes-dev libxrender-dev libxss-dev libgl-dev libdbus-1-dev libpulse-dev libasound2-dev libva-dev
+          bash scripts/ci/apt_install.sh ccache clang ninja-build libx11-dev libxext-dev libxcursor-dev libxinerama-dev libxi-dev libxrandr-dev libxfixes-dev libxrender-dev libxss-dev libgl-dev libdbus-1-dev libpulse-dev libasound2-dev libva-dev
 
       - name: ccache directory and key
         run: |
@@ -467,8 +462,7 @@ jobs:
       - uses: actions/checkout@v7
       - name: Install Linux deps
         run: |
-          sudo apt-get update
-          sudo apt-get install -y ninja-build libx11-dev libxext-dev libxcursor-dev libxinerama-dev libxi-dev libxrandr-dev libxfixes-dev libxrender-dev libxss-dev libgl-dev libdbus-1-dev libpulse-dev libasound2-dev libva-dev
+          bash scripts/ci/apt_install.sh ninja-build libx11-dev libxext-dev libxcursor-dev libxinerama-dev libxi-dev libxrandr-dev libxfixes-dev libxrender-dev libxss-dev libgl-dev libdbus-1-dev libpulse-dev libasound2-dev libva-dev
       - name: Configure, build and run the consumer
         run: |
           cmake -S cmake/consumers/basic -B build-consumer -G Ninja -DCMAKE_BUILD_TYPE=Release
