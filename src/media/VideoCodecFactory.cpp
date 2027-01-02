@@ -1,4 +1,5 @@
 #include "media/types/IVideoCodec.h"
+#include "media/DecodedPicturesCodec.h"
 #include "media/VideoCodecOs.h"
 #include "media/types/Names.h"
 
@@ -21,7 +22,7 @@ std::unique_ptr<IVideoCodec> CreatePlatformVideoCodec() {
   if (const auto& make = CodecOverride()) {
     return make();
   }
-  return CreateOsVideoCodec();
+  return MakeDecodedPicturesCodec(CreateOsVideoCodec());
 }
 
 bool PlatformVideoEncoderSupported() {

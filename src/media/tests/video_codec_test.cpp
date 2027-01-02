@@ -1,11 +1,14 @@
+#include "media/H264Headers.h"
 #include "media/types/IVideoCodec.h"
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 #include "media/types/Names.h"
@@ -149,19 +152,100 @@ INSTANTIATE_TEST_SUITE_P(Sizes, VideoCodecDecodeSizeTest,
                            return std::to_string(size.param.first) + "x" + std::to_string(size.param.second);
                          });
 
-// A picture larger than the largest one sent is not shown, and its sender's next one of a size that is sent, is.
-TEST(VideoCodecDecodeTest, APictureLargerThanTheLargestSentIsNotShown) {
-  const std::vector<EncodedAccessUnit> larger = EncodedPictures(1920, 1200, 30);
+class VideoCodecLargerPictureTest : public ::testing::TestWithParam<std::tuple<size_t, bool>> {};
+
+// A picture larger than the largest one sent is not shown, and its sender's next one of a size that is sent, is,
+// however many of the larger ones came and whether the sender's video was shown before them or not.
+TEST_P(VideoCodecLargerPictureTest, IsNotShownAndTheNextOneOfASizeThatIsSentIs) {
+  const auto [count, shown_before] = GetParam();
+  std::vector<EncodedAccessUnit> larger = EncodedPictures(1920, 1200, 30);
   const std::vector<EncodedAccessUnit> sent = EncodedPictures(640, 360, 30);
   if (larger.empty() || sent.empty()) {
     ASSERT_FALSE(PP_EXPECTS_VIDEO_ENCODER) << larger.size() << " and " << sent.size() << " pictures encoded";
     GTEST_SKIP() << "this host encodes no 1920x1200 H264";
   }
+  larger.resize(std::min(larger.size(), count));
   const std::unique_ptr<IVideoCodec> decoder = CreatePlatformVideoCodec();
   ASSERT_TRUE(decoder->ConfigureDecoder());
+  if (shown_before) {
+    ExpectTheQuarterFrame(DecodeAll(*decoder, sent), 640, 360);
+  }
   const Decoded refused = DecodeAll(*decoder, larger);
   EXPECT_FALSE(refused.last) << refused.each;
   ExpectTheQuarterFrame(DecodeAll(*decoder, sent), 640, 360);
+}
+
+INSTANTIATE_TEST_SUITE_P(Counts, VideoCodecLargerPictureTest,
+                         ::testing::Combine(::testing::Values(size_t{1}, size_t{20}, size_t{30}), ::testing::Bool()),
+                         [](const auto& row) {
+                           return std::to_string(std::get<0>(row.param)) +
+                                  (std::get<1>(row.param) ? "AfterAShownOne" : "First");
+                         });
+
+// A sender that goes between a size that is not decoded and one that is, is shown each time it sends the latter.
+TEST(VideoCodecDecodeTest, ASenderThatAlternatesSizesIsShownAtTheOneThatIsSent) {
+  std::vector<EncodedAccessUnit> larger = EncodedPictures(1920, 1200, 30);
+  const std::vector<EncodedAccessUnit> sent = EncodedPictures(640, 360, 30);
+  if (larger.empty() || sent.empty()) {
+    ASSERT_FALSE(PP_EXPECTS_VIDEO_ENCODER) << larger.size() << " and " << sent.size() << " pictures encoded";
+    GTEST_SKIP() << "this host encodes no 1920x1200 H264";
+  }
+  larger.resize(std::min(larger.size(), size_t{3}));
+  const std::unique_ptr<IVideoCodec> decoder = CreatePlatformVideoCodec();
+  ASSERT_TRUE(decoder->ConfigureDecoder());
+  for (int turn = 0; turn < 5; ++turn) {
+    SCOPED_TRACE(turn);
+    const Decoded refused = DecodeAll(*decoder, larger);
+    EXPECT_FALSE(refused.last) << refused.each;
+    ASSERT_NO_FATAL_FAILURE(ExpectTheQuarterFrame(DecodeAll(*decoder, sent), 640, 360));
+  }
+}
+
+/** `unit` with its SPS of the High profile, its scaling lists said to be there and each left as it is. */
+std::vector<uint8_t> WithScalingLists(const std::vector<uint8_t>& unit) {
+  std::vector<uint8_t> out;
+  for (const AnnexBNal& nal : ParseAnnexB(unit.data(), unit.size())) {
+    if (nal.type != 7) {
+      AppendStartCodeAndNal(out, nal.data, nal.size);
+      continue;
+    }
+    std::vector<bool> bits;
+    for (const uint8_t byte : NalToRbsp(nal.data, nal.size)) {
+      for (int bit = 7; bit >= 0; --bit) {
+        bits.push_back(((byte >> bit) & 1) != 0);
+      }
+    }
+    // After the profile, the level and id 0 (one bit): 4:2:0, 8 bits each, no bypass, lists, eight of them not written.
+    const std::vector<bool> high{false, true, false, true, true, false, true};
+    bits.insert(bits.begin() + 33, 8, false);
+    bits.insert(bits.begin() + 33, high.begin(), high.end());
+    std::vector<uint8_t> sps((bits.size() + 7) / 8, 0);
+    for (size_t i = 0; i < bits.size(); ++i) {
+      sps[i / 8] = static_cast<uint8_t>(sps[i / 8] | ((bits[i] ? 1 : 0) << (7 - i % 8)));
+    }
+    sps[1] = 100;
+    sps[2] = 0;
+    AppendStartCodeAndNal(out, sps.data(), sps.size());
+  }
+  return out;
+}
+
+// Linux's decoder takes no scaling lists: what follows such a header is not taken for a picture of the one before.
+TEST(VideoCodecDecodeTest, NothingIsShownAfterAHeaderLinuxDoesNotTake) {
+  const std::unique_ptr<IVideoCodec> decoder = CreatePlatformVideoCodec();
+  const std::vector<EncodedAccessUnit> shown = EncodedPictures(640, 360, 5);
+  std::vector<EncodedAccessUnit> other = EncodedPictures(1280, 720, 5);
+  if (decoder->BackendName() != "vaapi" || shown.empty() || other.empty()) {
+    GTEST_SKIP() << "not Linux's decoder, or no encoder beside it";
+  }
+  for (EncodedAccessUnit& unit : other) {
+    unit.annex_b = WithScalingLists(unit.annex_b);
+  }
+  ASSERT_TRUE(decoder->ConfigureDecoder());
+  ExpectTheQuarterFrame(DecodeAll(*decoder, shown), 640, 360);
+  const Decoded refused = DecodeAll(*decoder, other);
+  EXPECT_FALSE(refused.last) << refused.each;
+  ExpectTheQuarterFrame(DecodeAll(*decoder, shown), 640, 360);
 }
 
 } // namespace

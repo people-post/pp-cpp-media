@@ -1258,19 +1258,19 @@ Roe<VideoFrameRgba> VaapiVideoCodec::DecodeFrame(const uint8_t* annex_b, size_t 
     if (nal.type == 7) {
       const std::vector<uint8_t> rbsp = NalToRbsp(nal.data, nal.size);
       ParsedSps sps{};
-      if (!ParseSpsRbsp(rbsp.data(), rbsp.size(), sps)) {
-        return Error("failed to parse H264 SPS");
+      dec_have_sps_ = ParseSpsRbsp(rbsp.data(), rbsp.size(), sps) && !sps.scaling_lists;
+      if (!dec_have_sps_) {
+        return Error("H264 SPS not read, or with scaling lists");
       }
       dec_sps_ = sps;
-      dec_have_sps_ = true;
     } else if (nal.type == 8) {
       const std::vector<uint8_t> rbsp = NalToRbsp(nal.data, nal.size);
       ParsedPps pps{};
-      if (!ParsePpsRbsp(rbsp.data(), rbsp.size(), pps)) {
+      dec_have_pps_ = ParsePpsRbsp(rbsp.data(), rbsp.size(), pps);
+      if (!dec_have_pps_) {
         return Error("failed to parse H264 PPS");
       }
       dec_pps_ = pps;
-      dec_have_pps_ = true;
     } else if (nal.type == 1 || nal.type == 5) {
       saw_slice = true;
     }

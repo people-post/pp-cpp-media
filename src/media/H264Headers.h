@@ -47,6 +47,8 @@ struct ParsedSps {
   int chroma_format_idc = 1;
   int bit_depth_luma_minus8 = 0;
   int bit_depth_chroma_minus8 = 0;
+  /** It has scaling lists of its own (seq_scaling_matrix_present_flag); they are read past, not kept. */
+  bool scaling_lists = false;
   int log2_max_frame_num_minus4 = 0;
   int pic_order_cnt_type = 0;
   int log2_max_pic_order_cnt_lsb_minus4 = 0;
@@ -106,8 +108,8 @@ struct ParsedSliceHeader {
 
 /**
  * Each: false when `rbsp` does not hold the header (it ends inside it, or a number is outside its range in the standard),
- * or holds one that is not handled: an SPS of a picture that is not decoded (DecodesPictureOf), scaling lists, slice
- * groups, weighted prediction.
+ * or holds one that is not handled: an SPS of a picture that is not decoded (DecodesPictureOf), a PPS with scaling
+ * lists, slice groups, weighted prediction.
  */
 bool ParseSpsRbsp(const uint8_t* rbsp, size_t size, ParsedSps& out);
 bool ParsePpsRbsp(const uint8_t* rbsp, size_t size, ParsedPps& out);
