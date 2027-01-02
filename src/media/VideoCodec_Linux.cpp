@@ -54,6 +54,7 @@ void InvalidatePicture(VAPictureH264& pic) {
 
 class BitWriter {
 public:
+  BitWriter() { bytes_.reserve(kHeaderBytes); }
   void PutBits(uint32_t value, int nbits) {
     for (int i = nbits - 1; i >= 0; --i) {
       cur_ = static_cast<uint8_t>((cur_ << 1) | ((value >> i) & 1));
@@ -90,6 +91,8 @@ private:
     cur_ = 0;
     bits_ = 0;
   }
+  /** More than the SPS or the PPS written here takes. */
+  static constexpr size_t kHeaderBytes = 64;
   std::vector<uint8_t> bytes_;
   uint8_t cur_ = 0;
   int bits_ = 0;
