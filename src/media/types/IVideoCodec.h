@@ -94,10 +94,10 @@ inline Roe<std::optional<VideoFrameRgba>> OneFrameDecodeResult(Roe<VideoFrameRgb
 }
 
 /**
- * OS-selected HW codec, or unavailable stub when no backend builds (or the override's, when one is set). The OS's decoder
- * is given nothing of a picture larger than any level sends (LargestVideoSent, VideoLevelProfile.h) or whose SPS is not
- * read: Decode answers such a unit, and what follows until a unit whose every SPS is of one that is decoded, with an
- * error.
+ * OS-selected HW codec, or unavailable stub when no backend builds (or the override's, when one is set). The OS's
+ * decoder is given nothing of a picture larger than any level sends (LargestVideoSent, VideoLevelProfile.h) or whose
+ * SPS is not read: Decode answers such a unit, and what follows until a unit whose every SPS is of one that is
+ * decoded, with an error.
  */
 std::unique_ptr<IVideoCodec> CreatePlatformVideoCodec();
 
