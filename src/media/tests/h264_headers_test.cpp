@@ -1,5 +1,6 @@
 // The H.264 headers a decoder reads itself (H264Headers.h): what real encoders write, each number at the ends of its
 // range in the standard and past them, and input that ends anywhere.
+#include "common/Logger.h"
 #include "media/DecodedPicturesCodec.h"
 #include "media/H264Headers.h"
 #include "media/VideoLevelProfile.h"
@@ -11,6 +12,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <utility>
@@ -769,6 +771,49 @@ TEST(DecodedPicturesCodecTest, AlternatingSizesGiveTheDecoderOnlyWhatIsDecoded) 
     EXPECT_FALSE(codec->Decode(larger.data(), larger.size()));
     EXPECT_TRUE(codec->Decode(decoded.data(), decoded.size()));
     EXPECT_EQ(given, turn);
+  }
+}
+
+/** Counts the lines that say pictures are not decoded (a logger's handler cannot be removed: kept for the process). */
+struct RefusalLines : logging::Handler {
+  void emit(logging::Level, const std::string&, const std::string& message) override {
+    std::lock_guard lock(mu);
+    lines += message.find("video not decoded") != std::string::npos ? 1 : 0;
+  }
+  int Count() {
+    std::lock_guard lock(mu);
+    return lines;
+  }
+  std::mutex mu;
+  int lines = 0;
+};
+
+// The log says it when pictures start to be refused, not for each, and less and less often for a sender that goes on.
+TEST(DecodedPicturesCodecTest, TheLogSaysWhenPicturesStartToBeRefused) {
+  const Bytes decoded = UnitOf({Sps{}.Write(), {0x65, 0x88}});
+  const Bytes larger = UnitOf({Sps{.width_mbs_minus1 = 119, .height_mbs_minus1 = 74}.Write(), {0x65, 0x88}});
+  const Bytes next = UnitOf({{0x41, 0x9A}});
+  const auto said = std::make_shared<RefusalLines>();
+  logging::getLogger("VideoCodec").addHandler(said);
+  int given = 0;
+  const auto codec = MakeDecodedPicturesCodec(std::make_unique<CountingCodec>(given));
+  (void)codec->Decode(decoded.data(), decoded.size());
+  EXPECT_EQ(said->Count(), 0);
+  for (int unit = 0; unit < 50; ++unit) {
+    (void)codec->Decode(larger.data(), larger.size());
+    (void)codec->Decode(next.data(), next.size());
+  }
+  EXPECT_EQ(said->Count(), 1);
+  for (int start = 2; start <= 100; ++start) {
+    (void)codec->Decode(decoded.data(), decoded.size());
+    (void)codec->Decode(larger.data(), larger.size());
+    EXPECT_EQ(said->Count(), start < 4    ? 2
+                             : start < 8  ? 3
+                             : start < 16 ? 4
+                             : start < 32 ? 5
+                             : start < 64 ? 6
+                                          : 7)
+        << start;
   }
 }
 

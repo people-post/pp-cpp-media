@@ -98,7 +98,8 @@ std::unique_ptr<IVideoCodec> CreatePlatformVideoCodec();
 
 /**
  * Every platform codec from `make` instead (the lab's SyntheticVideo, an app probe's --synthetic-video). Set it at
- * startup, before any codec is made; empty restores the OS's.
+ * startup, before any codec is made; empty restores the OS's. A codec from `make` is handed every access unit, with a
+ * picture of any size: what the OS's decoder is not given is kept from that one alone.
  */
 void SetPlatformVideoCodecOverride(std::function<std::unique_ptr<IVideoCodec>()> make);
 

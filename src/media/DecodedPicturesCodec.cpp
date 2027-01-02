@@ -1,7 +1,9 @@
 #include "media/DecodedPicturesCodec.h"
 
+#include "common/Logger.h"
 #include "media/H264Headers.h"
 
+#include <bit>
 #include <cstdint>
 #include <string>
 #include <utility>
@@ -10,6 +12,11 @@
 
 namespace pp::media {
 namespace {
+
+logging::Logger& CodecLog() {
+  static logging::Logger log = logging::getLogger("VideoCodec");
+  return log;
+}
 
 class DecodedPicturesCodec final : public IVideoCodec {
 public:
@@ -27,6 +34,7 @@ public:
     return codec_->Encode(frame, force_keyframe);
   }
   Roe<std::optional<VideoFrameRgba>> Decode(const uint8_t* annex_b, const size_t size) override {
+    const bool was_refused = refused_;
     bool first = true;
     for (const AnnexBNal& nal : ParseAnnexB(annex_b, size)) {
       if (nal.type == 7) {
@@ -38,6 +46,10 @@ public:
       }
     }
     if (refused_) {
+      if (!was_refused && std::has_single_bit(++refusals_)) {
+        CodecLog().warning << "video not decoded: the picture is larger than what is decoded, or its SPS was not read"
+                           << " starts=" << refusals_;
+      }
       return Error(kPictureNotDecoded);
     }
     return codec_->Decode(annex_b, size);
@@ -51,6 +63,8 @@ private:
   std::unique_ptr<IVideoCodec> codec_;
   /** An SPS of the last unit that had any was of a picture that is not decoded. */
   bool refused_ = false;
+  /** How often that began. */
+  uint64_t refusals_ = 0;
 };
 
 } // namespace
