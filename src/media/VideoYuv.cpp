@@ -77,7 +77,7 @@ bool I420ToRgba(const VideoFrameI420& in, VideoFrameRgba& out) {
   }
   out.width = width;
   out.height = height;
-  out.rgba.assign(static_cast<size_t>(width * height * 4), 255);
+  out.rgba.assign(static_cast<size_t>(width) * static_cast<size_t>(height) * 4, 255);
   for (int y = 0; y < height; ++y) {
     for (int x = 0; x < width; ++x) {
       const int Y = static_cast<int>(in.y[static_cast<size_t>(y * width + x)]) - 16;

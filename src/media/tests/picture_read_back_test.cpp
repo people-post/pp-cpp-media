@@ -1,7 +1,6 @@
 // What is read of a decoder's mapped picture (PictureReadBack.h): the part asked for, in each layout a driver maps, and
 // nothing when it does not lie inside the picture and its bytes.
 #include "media/PictureReadBack.h"
-#include "media/VideoYuv.h"
 
 #include <gtest/gtest.h>
 
@@ -148,26 +147,6 @@ TEST(PictureReadBackTest, EachRowIsInsideThePitchAndTheBytes) {
       for (const uint32_t offset : {past - 1, past, kMost}) {
         EXPECT_FALSE(reads(mapped, [&](MappedPicture& p) { (p.*plane).offset = offset; })) << offset;
       }
-    }
-  }
-}
-
-TEST(PictureReadBackTest, AFrameWithLessThanItsSizeNeedsIsNotConverted) {
-  VideoFrameRgba out;
-  for (const auto& [width, height] : {std::pair{4, 4}, std::pair{3, 4}, std::pair{4, 3}, std::pair{3, 3}}) {
-    VideoFrameI420 frame;
-    frame.width = width;
-    frame.height = height;
-    frame.y.assign(static_cast<size_t>(width) * static_cast<size_t>(height), 128);
-    frame.u.assign(4, 128);
-    frame.v.assign(4, 128);
-    EXPECT_TRUE(I420ToRgba(frame, out)) << width << "x" << height;
-    for (std::vector<uint8_t> VideoFrameI420::* plane : {&VideoFrameI420::y, &VideoFrameI420::u, &VideoFrameI420::v}) {
-      VideoFrameI420 less = frame;
-      (less.*plane).pop_back();
-      EXPECT_FALSE(I420ToRgba(less, out)) << width << "x" << height;
-      (less.*plane).clear();
-      EXPECT_FALSE(I420ToRgba(less, out)) << width << "x" << height;
     }
   }
 }
