@@ -1,4 +1,5 @@
 #include "media/H264Headers.h"
+#include "media/PictureReadBack.h"
 #include "media/VideoCodecOs.h"
 #include "media/VideoCodecUnavailable.h"
 #include "media/VideoYuv.h"
@@ -53,6 +54,7 @@ void InvalidatePicture(VAPictureH264& pic) {
 
 class BitWriter {
 public:
+  BitWriter() { bytes_.reserve(kHeaderBytes); }
   void PutBits(uint32_t value, int nbits) {
     for (int i = nbits - 1; i >= 0; --i) {
       cur_ = static_cast<uint8_t>((cur_ << 1) | ((value >> i) & 1));
@@ -89,6 +91,8 @@ private:
     cur_ = 0;
     bits_ = 0;
   }
+  /** More than the SPS or the PPS written here takes. */
+  static constexpr size_t kHeaderBytes = 64;
   std::vector<uint8_t> bytes_;
   uint8_t cur_ = 0;
   int bits_ = 0;
@@ -114,30 +118,6 @@ void FillNv12(uint8_t* y_dst, size_t y_stride, uint8_t* uv_dst, size_t uv_stride
       uv_row[col * 2 + 1] = v_row[col];
     }
   }
-}
-
-bool Nv12ToRgba(const uint8_t* y_src, size_t y_stride, const uint8_t* uv_src, size_t uv_stride, int width, int height,
-                VideoFrameRgba& out) {
-  VideoFrameI420 i420;
-  i420.width = width;
-  i420.height = height;
-  i420.y.resize(static_cast<size_t>(width * height));
-  i420.u.resize(static_cast<size_t>((width / 2) * (height / 2)));
-  i420.v.resize(i420.u.size());
-  for (int row = 0; row < height; ++row) {
-    std::memcpy(i420.y.data() + static_cast<size_t>(row) * width, y_src + static_cast<size_t>(row) * y_stride,
-                static_cast<size_t>(width));
-  }
-  const int chroma_width = width / 2;
-  const int chroma_height = height / 2;
-  for (int row = 0; row < chroma_height; ++row) {
-    const uint8_t* uv_row = uv_src + static_cast<size_t>(row) * uv_stride;
-    for (int col = 0; col < chroma_width; ++col) {
-      i420.u[static_cast<size_t>(row * chroma_width + col)] = uv_row[col * 2 + 0];
-      i420.v[static_cast<size_t>(row * chroma_width + col)] = uv_row[col * 2 + 1];
-    }
-  }
-  return I420ToRgba(i420, out);
 }
 
 // ---- Display / capability probe --------------------------------------
@@ -496,37 +476,26 @@ bool DownloadSurfaceToRgba(VADisplay dpy, VASurfaceID surface, int width, int he
   }
 
   auto image_to_rgba = [&](VAImage& image, void* ptr) -> bool {
-    auto* base = static_cast<uint8_t*>(ptr);
+    MappedPicture picture;
+    picture.bytes = static_cast<const uint8_t*>(ptr);
+    picture.size = image.data_size;
+    picture.width = image.width;
+    picture.height = image.height;
+    const auto plane = [&](const int n) { return MappedPicture::Plane{image.offsets[n], image.pitches[n]}; };
+    picture.y = plane(0);
     if (image.format.fourcc == VA_FOURCC_NV12 && image.num_planes >= 2) {
-      return Nv12ToRgba(base + image.offsets[0], image.pitches[0], base + image.offsets[1], image.pitches[1], width,
-                        height, out);
+      picture.interleaved = true;
+      picture.u = plane(1);
+    } else if (image.format.fourcc == VA_FOURCC_I420 && image.num_planes >= 3) {
+      picture.u = plane(1);
+      picture.v = plane(2);
+    } else if (image.format.fourcc == VA_FOURCC_YV12 && image.num_planes >= 3) {
+      picture.u = plane(2);
+      picture.v = plane(1);
+    } else {
+      return false;
     }
-    if (image.format.fourcc == VA_FOURCC_I420 || image.format.fourcc == VA_FOURCC_YV12) {
-      VideoFrameI420 i420;
-      i420.width = width;
-      i420.height = height;
-      i420.y.resize(static_cast<size_t>(width * height));
-      i420.u.resize(static_cast<size_t>((width / 2) * (height / 2)));
-      i420.v.resize(i420.u.size());
-      for (int row = 0; row < height; ++row) {
-        std::memcpy(i420.y.data() + static_cast<size_t>(row) * width,
-                    base + image.offsets[0] + static_cast<size_t>(row) * image.pitches[0], static_cast<size_t>(width));
-      }
-      const int cw = width / 2;
-      const int ch = height / 2;
-      const int u_plane = (image.format.fourcc == VA_FOURCC_YV12) ? 2 : 1;
-      const int v_plane = (image.format.fourcc == VA_FOURCC_YV12) ? 1 : 2;
-      for (int row = 0; row < ch; ++row) {
-        std::memcpy(i420.u.data() + static_cast<size_t>(row) * cw,
-                    base + image.offsets[u_plane] + static_cast<size_t>(row) * image.pitches[u_plane],
-                    static_cast<size_t>(cw));
-        std::memcpy(i420.v.data() + static_cast<size_t>(row) * cw,
-                    base + image.offsets[v_plane] + static_cast<size_t>(row) * image.pitches[v_plane],
-                    static_cast<size_t>(cw));
-      }
-      return I420ToRgba(i420, out);
-    }
-    return false;
+    return MappedPictureToRgba(picture, width, height, out);
   };
 
   VAImage image{};
@@ -1258,19 +1227,19 @@ Roe<VideoFrameRgba> VaapiVideoCodec::DecodeFrame(const uint8_t* annex_b, size_t 
     if (nal.type == 7) {
       const std::vector<uint8_t> rbsp = NalToRbsp(nal.data, nal.size);
       ParsedSps sps{};
-      if (!ParseSpsRbsp(rbsp.data(), rbsp.size(), sps)) {
-        return Error("failed to parse H264 SPS");
+      dec_have_sps_ = ParseSpsRbsp(rbsp.data(), rbsp.size(), sps) && !sps.scaling_lists;
+      if (!dec_have_sps_) {
+        return Error("H264 SPS not read, or with scaling lists");
       }
       dec_sps_ = sps;
-      dec_have_sps_ = true;
     } else if (nal.type == 8) {
       const std::vector<uint8_t> rbsp = NalToRbsp(nal.data, nal.size);
       ParsedPps pps{};
-      if (!ParsePpsRbsp(rbsp.data(), rbsp.size(), pps)) {
+      dec_have_pps_ = ParsePpsRbsp(rbsp.data(), rbsp.size(), pps);
+      if (!dec_have_pps_) {
         return Error("failed to parse H264 PPS");
       }
       dec_pps_ = pps;
-      dec_have_pps_ = true;
     } else if (nal.type == 1 || nal.type == 5) {
       saw_slice = true;
     }

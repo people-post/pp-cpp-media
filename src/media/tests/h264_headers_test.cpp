@@ -1,13 +1,21 @@
 // The H.264 headers a decoder reads itself (H264Headers.h): what real encoders write, each number at the ends of its
 // range in the standard and past them, and input that ends anywhere.
+#include "common/Logger.h"
+#include "media/DecodedPicturesCodec.h"
 #include "media/H264Headers.h"
 #include "media/VideoLevelProfile.h"
+#include "media/types/IVideoCodec.h"
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <cstdint>
 #include <functional>
+#include <memory>
+#include <mutex>
 #include <optional>
+#include <string>
+#include <utility>
 #include <vector>
 
 namespace pp::media {
@@ -55,13 +63,20 @@ private:
   size_t used_ = 0;
 };
 
-/** The numbers of an SPS as written; profile 100 writes the chroma format and the depths too. */
+/** Scaling lists of an SPS as written: each of `entries` changes by `change`, the last there is (0 from then on). */
+struct ScalingLists {
+  int change = 1;
+  int entries = 64;
+};
+
+/** The numbers of an SPS as written; profile 100 and 135 write the chroma format and the depths too. */
 struct Sps {
   uint32_t profile = 66;
   uint32_t id = 0;
   uint32_t chroma = 1;
   uint32_t depth_luma = 0;
   uint32_t depth_chroma = 0;
+  std::optional<ScalingLists> scaling{};
   uint32_t frame_num_bits_minus4 = 0;
   uint32_t poc_type = 0;
   uint32_t poc_bits_minus4 = 0;
@@ -76,15 +91,31 @@ struct Sps {
   uint32_t crop_top = 0;
   uint32_t crop_bottom = 4;
 
+  /** As the standard's own reading of one (§ 7.3.2.1.1.1): no change is written once an entry is 0. */
+  void WriteList(Bits& bits, const int size) const {
+    int last = 8;
+    for (int i = 0; i < size; ++i) {
+      const int change = i < scaling->entries ? scaling->change : -last;
+      bits.Se(change);
+      last = static_cast<int>((int64_t{last} + change + 256) % 256);
+      if (last == 0) {
+        return;
+      }
+    }
+  }
   Bytes Write() const {
     Bits bits;
     bits.U(0x67, 8).U(profile, 8).U(0, 8).U(31, 8).Ue(id);
-    if (profile == 100) {
+    if (profile == 100 || profile == 135) {
       bits.Ue(chroma);
       if (chroma == 3) {
         bits.U(0, 1);
       }
-      bits.Ue(depth_luma).Ue(depth_chroma).U(0, 2);
+      bits.Ue(depth_luma).Ue(depth_chroma).U(0, 1).U(scaling ? 1 : 0, 1);
+      for (int list = 0; scaling && list < (chroma == 3 ? 12 : 8); ++list) {
+        bits.U(list % 3 == 0 ? 0 : 1, 1); // some are not written
+        WriteList(bits, list % 3 == 0 ? 0 : list < 6 ? 16 : 64);
+      }
     }
     bits.Ue(frame_num_bits_minus4).Ue(poc_type);
     if (poc_type == 0) {
@@ -313,6 +344,35 @@ TEST(H264HeadersTest, EachNumberOfAnSpsKeepsToItsRange) {
   UpTo("height", 119, Sps{}, &Sps::height_mbs_minus1);
 }
 
+// A header with parts that say nothing of the picture's size is read past them to it.
+TEST(H264HeadersTest, AnSpsWithScalingListsIsReadPastThem) {
+  for (const uint32_t profile : {100U, 135U}) {
+    for (const uint32_t chroma : {1U, 3U}) {
+      for (const ScalingLists lists :
+           {ScalingLists{.change = 1}, ScalingLists{.change = -8}, ScalingLists{.change = 127},
+            ScalingLists{.change = -128}, ScalingLists{.entries = 0}, ScalingLists{.entries = 5}}) {
+        const ParsedSps read =
+            SpsOf(Sps{.profile = profile, .chroma = chroma, .scaling = lists, .ref_frames = 3, .crop_bottom = 0});
+        EXPECT_TRUE(read.scaling_lists);
+        EXPECT_EQ(read.coded_width, 640) << profile << " " << chroma << " " << lists.change << " " << lists.entries;
+        EXPECT_EQ(read.coded_height, 368);
+        EXPECT_EQ(read.max_num_ref_frames, 3);
+      }
+    }
+  }
+  ParsedSps again = SpsOf(Sps{.profile = 100, .scaling = ScalingLists{}});
+  for (const uint32_t profile : {66U, 100U}) {
+    again.scaling_lists = true;
+    const Bytes without = Sps{.profile = profile}.Write();
+    ASSERT_TRUE(ParseSpsRbsp(without.data(), without.size(), again));
+    EXPECT_FALSE(again.scaling_lists) << profile;
+  }
+  const Sps larger{.profile = 100, .scaling = ScalingLists{}, .width_mbs_minus1 = 119, .height_mbs_minus1 = 119};
+  EXPECT_FALSE(Reads(larger));
+  EXPECT_FALSE(Reads(Sps{.profile = 100, .scaling = ScalingLists{.change = 128}})) << "more than an entry changes by";
+  EXPECT_FALSE(Reads(Sps{.profile = 100, .scaling = ScalingLists{.change = -kSeMost}}));
+}
+
 // What is decoded is the largest picture sent, either way round, and no larger.
 TEST(H264HeadersTest, APictureLargerThanTheLargestSentIsRefused) {
   for (int level = 0; level <= 255; ++level) {
@@ -524,6 +584,237 @@ TEST(H264HeadersTest, NalUnitsAreFoundBetweenStartCodes) {
   EXPECT_TRUE(ParseAnnexB(nullptr, 0).empty());
   const Bytes escaped{0x67, 0, 0, 3, 1, 0, 0, 3};
   EXPECT_EQ(NalToRbsp(escaped.data(), escaped.size()), (Bytes{0x67, 0, 0, 1, 0, 0}));
+}
+
+/** Counts the units its decoder is given. */
+class CountingCodec final : public IVideoCodec {
+public:
+  explicit CountingCodec(int& given) : given_(given) {}
+  std::string BackendName() const override { return "counting"; }
+  bool HasEncoder() const override { return false; }
+  bool HasDecoder() const override { return true; }
+  Roe<void> ConfigureEncoder(int, int, int) override { return Error("no encoder"); }
+  Roe<void> ConfigureDecoder() override { return {}; }
+  Roe<EncodedAccessUnit> Encode(const VideoFrameI420&, bool) override { return Error("no encoder"); }
+  Roe<std::optional<VideoFrameRgba>> Decode(const uint8_t*, size_t) override {
+    ++given_;
+    return std::optional<VideoFrameRgba>();
+  }
+  void ResetEncoder() override {}
+  void ResetDecoder() override {}
+
+private:
+  int& given_;
+};
+
+/** A unit of these NAL units (each with its header byte), as a sender writes it. */
+Bytes UnitOf(const std::vector<Bytes>& nals) {
+  Bytes unit;
+  for (const Bytes& nal : nals) {
+    Bytes escaped;
+    int zeros = 0;
+    for (const uint8_t byte : nal) {
+      if (zeros == 2 && byte <= 3) {
+        escaped.push_back(3);
+        zeros = 0;
+      }
+      escaped.push_back(byte);
+      zeros = byte == 0 ? zeros + 1 : 0;
+    }
+    AppendStartCodeAndNal(unit, escaped.data(), escaped.size());
+  }
+  return unit;
+}
+
+// A decoder is given nothing of a picture that is not decoded, nor what follows it, until an SPS of one that is.
+TEST(DecodedPicturesCodecTest, NothingOfARefusedPictureGoesToTheDecoder) {
+  const Bytes pps{0x68, 0xCE};
+  const Bytes key{0x65, 0x88};
+  const Bytes next{0x41, 0x9A};
+  const Bytes decoded = Sps{}.Write();
+  const Bytes smallest = Sps{.width_mbs_minus1 = 0, .height_mbs_minus1 = 0, .crop_bottom = 0}.Write();
+  int given = 0;
+  const auto codec = MakeDecodedPicturesCodec(std::make_unique<CountingCodec>(given));
+  const auto takes = [&](const std::vector<Bytes>& nals) {
+    const Bytes unit = UnitOf(nals);
+    const int before = given;
+    const bool taken = codec->Decode(unit.data(), unit.size()).isOk();
+    EXPECT_EQ(given - before, taken ? 1 : 0) << "refused with an error, and not given";
+    return taken;
+  };
+  EXPECT_TRUE(takes({next})) << "no SPS yet: the decoder's to judge";
+  EXPECT_TRUE(takes({smallest, pps, key}));
+  const struct {
+    const char* name;
+    Bytes sps;
+  } refused[] = {{"larger", Sps{.width_mbs_minus1 = 119, .height_mbs_minus1 = 74}.Write()},
+                 {"the widest a peer can write", Sps{.width_mbs_minus1 = kUeMost}.Write()},
+                 {"the highest a peer can write", Sps{.height_mbs_minus1 = kUeMost}.Write()},
+                 {"cut short", Bytes(decoded.begin(), decoded.begin() + 3)},
+                 {"its header byte alone", Bytes{0x67}}};
+  for (const auto& [name, sps] : refused) {
+    SCOPED_TRACE(name);
+    EXPECT_FALSE(takes({sps, pps, key}));
+    EXPECT_FALSE(takes({next}));
+    EXPECT_FALSE(takes({pps, key})) << "a key picture that does not say its size is of the refused one";
+    EXPECT_FALSE(takes({})) << "a unit of nothing";
+    EXPECT_FALSE(takes({sps, decoded, pps, key})) << "one of two";
+    EXPECT_FALSE(takes({decoded, sps, pps, key})) << "either way round";
+    EXPECT_TRUE(takes({decoded})) << "an SPS may come on its own";
+    EXPECT_TRUE(takes({pps, key}));
+    EXPECT_TRUE(takes({next}));
+  }
+}
+
+// The headers our encoders write at the sizes a call sends (VideoLevelProfile.h, and the first held upright), as taken
+// from each: every one goes to the decoder, each of a picture of its size.
+TEST(DecodedPicturesCodecTest, WhatEachOfOurEncodersWritesGoesToTheDecoder) {
+  const std::pair<int, int> sizes[] = {{640, 360}, {360, 640}, {1280, 720}, {1920, 1080}};
+  const struct {
+    const char* name;
+    Bytes pps;
+    std::array<Bytes, 4> sps;
+  } encoders[] = {
+      {"Apple",
+       {0x28, 0xce, 0x3c, 0x80},
+       {{Bytes{0x27, 0x42, 0xc0, 0x16, 0xab, 0x40, 0x50, 0x17, 0xfc, 0xa8},
+         Bytes{0x27, 0x42, 0xc0, 0x16, 0xab, 0x40, 0xb8, 0x28, 0xf2, 0xe8},
+         Bytes{0x27, 0x42, 0xc0, 0x1f, 0xab, 0x40, 0x28, 0x02, 0xdc, 0x80},
+         Bytes{0x27, 0x42, 0xc0, 0x28, 0xab, 0x40, 0x3c, 0x01, 0x13, 0xf2, 0xa0}}}},
+      {"Windows, Microsoft's",
+       {0x68, 0xca, 0x8f, 0x20},
+       {{Bytes{0x67, 0x42, 0xc0, 0x16, 0x95, 0xb0, 0x28, 0x0b, 0xfe, 0x5c, 0x04, 0x40, 0x00,
+               0x00, 0x03, 0x00, 0x40, 0x00, 0x00, 0x07, 0x83, 0x68, 0x22, 0x11, 0xb8},
+         Bytes{0x67, 0x42, 0xc0, 0x16, 0x95, 0xb0, 0x5c, 0x14, 0x79, 0x7c, 0x04, 0x40, 0x00,
+               0x00, 0x03, 0x00, 0x40, 0x00, 0x00, 0x07, 0x83, 0x68, 0x22, 0x11, 0xb8},
+         Bytes{0x67, 0x42, 0xc0, 0x1f, 0x95, 0xb0, 0x14, 0x01, 0x6e, 0xc0, 0x44, 0x00, 0x00,
+               0x03, 0x00, 0x04, 0x00, 0x00, 0x03, 0x00, 0x78, 0x36, 0x82, 0x21, 0x1b, 0x80},
+         Bytes{0x67, 0x42, 0xc0, 0x28, 0x95, 0xb0, 0x1e, 0x00, 0x89, 0xf9, 0x70, 0x11, 0x00, 0x00,
+               0x03, 0x00, 0x01, 0x00, 0x00, 0x03, 0x00, 0x1e, 0x0d, 0xa0, 0x88, 0x46, 0xe0}}}},
+      {"Android, a phone's",
+       {0x68, 0xce, 0x06, 0xe2},
+       {{Bytes{0x67, 0x42, 0x80, 0x16, 0xda, 0x02, 0x80, 0xbf, 0xe5, 0x94, 0x82, 0x81, 0x01, 0x03, 0x68, 0x50, 0x9a,
+               0x80},
+         Bytes{0x67, 0x42, 0x80, 0x16, 0xda, 0x05, 0xc1, 0x47, 0x97, 0x94, 0x82, 0x81, 0x01, 0x03, 0x68, 0x50, 0x9a,
+               0x80},
+         Bytes{0x67, 0x42, 0x80, 0x1f, 0xda, 0x01, 0x40, 0x16, 0xe9, 0x48, 0x28, 0x10, 0x10, 0x36, 0x85, 0x09, 0xa8},
+         Bytes{0x67, 0x42, 0x80, 0x28, 0xda, 0x01, 0xe0, 0x08, 0x9f, 0x96, 0x52, 0x0a, 0x04, 0x04, 0x0d, 0xa1, 0x42,
+               0x6a}}}},
+      {"Android, its software's",
+       {0x68, 0xce, 0x01, 0xa8, 0x35, 0xc8},
+       {{Bytes{0x67, 0x42, 0xc0, 0x1f, 0x8d, 0x68, 0x0a, 0x02, 0xff, 0x96, 0x42, 0x04, 0x04, 0x04, 0x0f, 0x08, 0x84,
+               0x6a},
+         Bytes{0x67, 0x42, 0xc0, 0x1f, 0x8d, 0x68, 0x17, 0x05, 0x1e, 0x5e, 0x42, 0x04, 0x04, 0x04, 0x0f, 0x08, 0x84,
+               0x6a},
+         Bytes{0x67, 0x42, 0xc0, 0x1f, 0x8d, 0x68, 0x05, 0x00, 0x5b, 0xa4, 0x20, 0x40, 0x40, 0x40, 0xf0, 0x88, 0x46,
+               0xa0},
+         Bytes{0x67, 0x42, 0xc0, 0x28, 0x8d, 0x68, 0x07, 0x80, 0x22, 0x7e, 0x59, 0x08, 0x10, 0x10, 0x10, 0x3c, 0x22,
+               0x11, 0xa8}}}},
+      {"Linux, this library's",
+       {0x68, 0xce, 0x3c, 0x80},
+       {{Bytes{0x67, 0x42, 0xc0, 0x1f, 0xf4, 0x05, 0x01, 0x7f, 0xca, 0x80},
+         Bytes{0x67, 0x42, 0xc0, 0x1f, 0xf4, 0x0b, 0x82, 0x8f, 0x2e, 0x80},
+         Bytes{0x67, 0x42, 0xc0, 0x1f, 0xf4, 0x02, 0x80, 0x2d, 0xc8},
+         Bytes{0x67, 0x42, 0xc0, 0x1f, 0xf4, 0x03, 0xc0, 0x11, 0x3f, 0x2a}}}},
+      {"Linux, a driver's",
+       {0x68, 0xce, 0x3c, 0x80},
+       {{Bytes{0x67, 0x42, 0x44, 0x1f, 0xaa, 0x40, 0x50, 0x17, 0xfc, 0xa8},
+         Bytes{0x67, 0x42, 0x44, 0x1f, 0xaa, 0x40, 0xb8, 0x28, 0xf2, 0xe8},
+         Bytes{0x67, 0x42, 0x44, 0x1f, 0xaa, 0x40, 0x28, 0x02, 0xdc, 0x80},
+         Bytes{0x67, 0x42, 0x44, 0x1f, 0xaa, 0x40, 0x3c, 0x01, 0x13, 0xf2, 0xa0}}}},
+  };
+  for (const auto& encoder : encoders) {
+    SCOPED_TRACE(encoder.name);
+    int given = 0;
+    const auto codec = MakeDecodedPicturesCodec(std::make_unique<CountingCodec>(given));
+    for (size_t i = 0; i < encoder.sps.size(); ++i) {
+      const Bytes sps_rbsp = NalToRbsp(encoder.sps[i].data(), encoder.sps[i].size());
+      ParsedSps sps;
+      ASSERT_TRUE(ParseSpsRbsp(sps_rbsp.data(), sps_rbsp.size(), sps)) << i;
+      EXPECT_EQ(std::pair(sps.width, sps.height), sizes[i]);
+      const Bytes pps_rbsp = NalToRbsp(encoder.pps.data(), encoder.pps.size());
+      ParsedPps pps;
+      EXPECT_TRUE(ParsePpsRbsp(pps_rbsp.data(), pps_rbsp.size(), pps));
+      Bytes unit;
+      for (const Bytes& nal : {encoder.sps[i], encoder.pps, Bytes{0x65, 0x88}}) {
+        AppendStartCodeAndNal(unit, nal.data(), nal.size());
+      }
+      EXPECT_TRUE(codec->Decode(unit.data(), unit.size()).isOk()) << i;
+      EXPECT_EQ(given, static_cast<int>(i) + 1);
+    }
+  }
+}
+
+TEST(DecodedPicturesCodecTest, EveryPlatformsDecoderIsMadeWithIt) {
+  const Bytes larger = UnitOf({Sps{.width_mbs_minus1 = 119, .height_mbs_minus1 = 74}.Write(), {0x65, 0x88}});
+  const auto refused = CreatePlatformVideoCodec()->Decode(larger.data(), larger.size());
+  ASSERT_FALSE(refused);
+  EXPECT_EQ(refused.error().message, kPictureNotDecoded);
+}
+
+// A valid header with parts that say nothing of the size goes to the decoder, whose own it is to take them or not.
+TEST(DecodedPicturesCodecTest, AHeaderWithScalingListsGoesToTheDecoder) {
+  const Bytes unit = UnitOf({Sps{.profile = 100, .scaling = ScalingLists{}}.Write(), {0x68, 0xCE}, {0x65, 0x88}});
+  int given = 0;
+  const auto codec = MakeDecodedPicturesCodec(std::make_unique<CountingCodec>(given));
+  EXPECT_TRUE(codec->Decode(unit.data(), unit.size()).isOk());
+  EXPECT_EQ(given, 1);
+}
+
+// A sender that goes between the two costs the decoder nothing for the refused ones, however often.
+TEST(DecodedPicturesCodecTest, AlternatingSizesGiveTheDecoderOnlyWhatIsDecoded) {
+  const Bytes decoded = UnitOf({Sps{}.Write(), {0x65, 0x88}});
+  const Bytes larger = UnitOf({Sps{.width_mbs_minus1 = 119, .height_mbs_minus1 = 74}.Write(), {0x65, 0x88}});
+  int given = 0;
+  const auto codec = MakeDecodedPicturesCodec(std::make_unique<CountingCodec>(given));
+  for (int turn = 1; turn <= 100; ++turn) {
+    EXPECT_FALSE(codec->Decode(larger.data(), larger.size()));
+    EXPECT_TRUE(codec->Decode(decoded.data(), decoded.size()));
+    EXPECT_EQ(given, turn);
+  }
+}
+
+/** Counts the lines that say pictures are not decoded (a logger's handler cannot be removed: kept for the process). */
+struct RefusalLines : logging::Handler {
+  void emit(logging::Level, const std::string&, const std::string& message) override {
+    std::lock_guard lock(mu);
+    lines += message.find("video not decoded") != std::string::npos ? 1 : 0;
+  }
+  int Count() {
+    std::lock_guard lock(mu);
+    return lines;
+  }
+  std::mutex mu;
+  int lines = 0;
+};
+
+// The log says it when pictures start to be refused, not for each, and less and less often for a sender that goes on.
+TEST(DecodedPicturesCodecTest, TheLogSaysWhenPicturesStartToBeRefused) {
+  const Bytes decoded = UnitOf({Sps{}.Write(), {0x65, 0x88}});
+  const Bytes larger = UnitOf({Sps{.width_mbs_minus1 = 119, .height_mbs_minus1 = 74}.Write(), {0x65, 0x88}});
+  const Bytes next = UnitOf({{0x41, 0x9A}});
+  const auto said = std::make_shared<RefusalLines>();
+  logging::getLogger("VideoCodec").addHandler(said);
+  int given = 0;
+  const auto codec = MakeDecodedPicturesCodec(std::make_unique<CountingCodec>(given));
+  (void)codec->Decode(decoded.data(), decoded.size());
+  EXPECT_EQ(said->Count(), 0);
+  for (int unit = 0; unit < 50; ++unit) {
+    (void)codec->Decode(larger.data(), larger.size());
+    (void)codec->Decode(next.data(), next.size());
+  }
+  EXPECT_EQ(said->Count(), 1);
+  for (int start = 2; start <= 100; ++start) {
+    (void)codec->Decode(decoded.data(), decoded.size());
+    (void)codec->Decode(larger.data(), larger.size());
+    EXPECT_EQ(said->Count(), start < 4    ? 2
+                             : start < 8  ? 3
+                             : start < 16 ? 4
+                             : start < 32 ? 5
+                             : start < 64 ? 6
+                                          : 7)
+        << start;
+  }
 }
 
 } // namespace

@@ -28,6 +28,7 @@ if(NOT PP_MEDIA_TYPES_ONLY)
       AudioSessionPlatform.cpp
       CameraModeChoice.h
       DecodeStallPolicy.h
+      DecodedPicturesCodec.cpp
       GuardedVideoCodec.cpp
       H264Headers.cpp
       HearingMeter.cpp
@@ -39,6 +40,7 @@ if(NOT PP_MEDIA_TYPES_ONLY)
       MediaThreadStage.cpp
       MicEndpoints.cpp
       NoiseSuppressor.cpp
+      PictureReadBack.cpp
       PlatformLog.cpp
       ReconcileMismatch.cpp
       ResumeRetryChain.cpp

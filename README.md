@@ -50,6 +50,10 @@ Pin a release tag (do not track `main`) and link `pp::media` or `pp::media_types
 
 ## Versions
 
+- **v1.2.0**: on every platform, the decoder is given nothing of a picture that is not decoded, nor what follows it until
+  one that is; each of those is an error, as `CreatePlatformVideoCodec` states. A codec given through
+  `SetPlatformVideoCodecOverride` is handed every unit. A picture with an odd side is read back right, inside what the
+  driver mapped.
 - **v1.1.0**: one reader of H.264 headers for Linux, Android and Apple, with a fuzz target. A picture larger than the
   largest one sent (1920x1080, either way round) is not decoded, so a later version that sends a larger one needs the
   receiver's word first (its caps): this version and later refuse it. High profile video decodes right on Linux.

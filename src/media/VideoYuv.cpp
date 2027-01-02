@@ -63,19 +63,26 @@ bool RgbaToI420(const uint8_t* rgba, const int width, const int height, const in
 }
 
 bool I420ToRgba(const VideoFrameI420& in, VideoFrameRgba& out) {
-  if (in.width <= 0 || in.height <= 0 || in.y.empty() || in.u.empty() || in.v.empty()) {
+  if (in.width <= 0 || in.height <= 0) {
     return false;
   }
   const int width = in.width;
   const int height = in.height;
+  // A colour sample for every two pixels each way, the last of an odd side for one.
+  const int chroma_width = (width - 1) / 2 + 1;
+  const size_t chroma_size = static_cast<size_t>(chroma_width) * static_cast<size_t>((height - 1) / 2 + 1);
+  if (in.y.size() < static_cast<size_t>(width) * static_cast<size_t>(height) || in.u.size() < chroma_size ||
+      in.v.size() < chroma_size) {
+    return false;
+  }
   out.width = width;
   out.height = height;
-  out.rgba.assign(static_cast<size_t>(width * height * 4), 255);
+  out.rgba.assign(static_cast<size_t>(width) * static_cast<size_t>(height) * 4, 255);
   for (int y = 0; y < height; ++y) {
     for (int x = 0; x < width; ++x) {
       const int Y = static_cast<int>(in.y[static_cast<size_t>(y * width + x)]) - 16;
-      const int U = static_cast<int>(in.u[static_cast<size_t>((y / 2) * (width / 2) + (x / 2))]) - 128;
-      const int V = static_cast<int>(in.v[static_cast<size_t>((y / 2) * (width / 2) + (x / 2))]) - 128;
+      const int U = static_cast<int>(in.u[static_cast<size_t>((y / 2) * chroma_width + (x / 2))]) - 128;
+      const int V = static_cast<int>(in.v[static_cast<size_t>((y / 2) * chroma_width + (x / 2))]) - 128;
       const int C = 298 * Y + 128;
       const int r = (C + 409 * V) >> 8;
       const int g = (C - 100 * U - 208 * V) >> 8;

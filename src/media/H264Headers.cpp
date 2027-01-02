@@ -117,6 +117,18 @@ private:
   bool ok_ = true;
 };
 
+/** scaling_list() (§ 7.3.2.1.1.1) of `entries`: each a change of at most a byte, until one says the rest are as it. */
+void SkipScalingList(BitReader& br, const int entries) {
+  int last = 8;
+  for (int i = 0; i < entries && br.Ok(); ++i) {
+    const int next = (last + br.ReadSeIn(-128, 127) + 256) % 256;
+    if (next == 0) {
+      return;
+    }
+    last = next;
+  }
+}
+
 /** The most reference indices of a list (§ 7.4.2.2: num_ref_idx_active_minus1 up to 31, for fields). */
 constexpr int kMaxRefIdxMinus1 = 31;
 /** More reference marking operations than one picture has use for: each of 32 fields unmarked and made long-term. */
@@ -191,9 +203,11 @@ bool ParseSpsRbsp(const uint8_t* rbsp, size_t size, ParsedSps& out) {
   out.level_idc = static_cast<int>(br.ReadBits(8));
   (void)br.ReadUeUpTo(31); // sps id
   out.chroma_format_idc = 1;
+  out.scaling_lists = false;
   if (out.profile_idc == 100 || out.profile_idc == 110 || out.profile_idc == 122 || out.profile_idc == 244 ||
       out.profile_idc == 44 || out.profile_idc == 83 || out.profile_idc == 86 || out.profile_idc == 118 ||
-      out.profile_idc == 128 || out.profile_idc == 138 || out.profile_idc == 139 || out.profile_idc == 134) {
+      out.profile_idc == 128 || out.profile_idc == 138 || out.profile_idc == 139 || out.profile_idc == 134 ||
+      out.profile_idc == 135) {
     out.chroma_format_idc = br.ReadUeUpTo(3);
     if (out.chroma_format_idc == 3) {
       br.SkipBits(1);
@@ -201,8 +215,12 @@ bool ParseSpsRbsp(const uint8_t* rbsp, size_t size, ParsedSps& out) {
     out.bit_depth_luma_minus8 = br.ReadUeUpTo(6);
     out.bit_depth_chroma_minus8 = br.ReadUeUpTo(6);
     br.SkipBits(1); // qpprime_y_zero_transform_bypass_flag
-    if (br.ReadBits(1)) {
-      return false; // scaling matrix not handled
+    out.scaling_lists = br.ReadBits(1) != 0;
+    const int lists = !out.scaling_lists ? 0 : out.chroma_format_idc == 3 ? 12 : 8;
+    for (int list = 0; list < lists; ++list) {
+      if (br.ReadBits(1)) {
+        SkipScalingList(br, list < 6 ? 16 : 64);
+      }
     }
   }
   out.log2_max_frame_num_minus4 = br.ReadUeUpTo(12);
