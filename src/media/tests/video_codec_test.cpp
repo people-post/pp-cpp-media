@@ -62,20 +62,36 @@ std::vector<EncodedAccessUnit> EncodedPictures(const int width, const int height
   return units;
 }
 
-/** The last picture shown of these; none when none was. */
-std::optional<VideoFrameRgba> LastShown(IVideoCodec& decoder, const std::vector<EncodedAccessUnit>& units) {
+/** What a decoder made of some units. */
+struct Decoded {
+  /** The last picture shown; none when none was. */
   std::optional<VideoFrameRgba> last;
-  for (const EncodedAccessUnit& unit : units) {
+  /** What each unit came to, a line each, for a failure to name. */
+  std::string each;
+};
+
+Decoded DecodeAll(IVideoCodec& decoder, const std::vector<EncodedAccessUnit>& units) {
+  Decoded decoded;
+  for (size_t i = 0; i < units.size(); ++i) {
+    const EncodedAccessUnit& unit = units[i];
     auto shown = decoder.Decode(unit.annex_b.data(), unit.annex_b.size());
-    if (shown && shown->has_value()) {
-      last = std::move(**shown);
+    decoded.each += "\n  " + std::to_string(i) + (unit.keyframe ? " key, " : ", ") +
+                    std::to_string(unit.annex_b.size()) + " bytes: ";
+    if (!shown) {
+      decoded.each += shown.error().message;
+    } else if (!shown->has_value()) {
+      decoded.each += "nothing to show yet";
+    } else {
+      decoded.last = std::move(**shown);
+      decoded.each += "shown, " + std::to_string(decoded.last->width) + "x" + std::to_string(decoded.last->height);
     }
   }
-  return last;
+  return decoded;
 }
 
-void ExpectTheQuarterFrame(const std::optional<VideoFrameRgba>& shown, const int width, const int height) {
-  ASSERT_TRUE(shown) << width << "x" << height << ": no picture shown";
+void ExpectTheQuarterFrame(const Decoded& decoded, const int width, const int height) {
+  const std::optional<VideoFrameRgba>& shown = decoded.last;
+  ASSERT_TRUE(shown) << width << "x" << height << ": no picture shown" << decoded.each;
   EXPECT_EQ(shown->width, width);
   EXPECT_EQ(shown->height, height);
   ASSERT_EQ(shown->rgba.size(), static_cast<size_t>(shown->width) * static_cast<size_t>(shown->height) * 4);
@@ -123,7 +139,7 @@ TEST_P(VideoCodecDecodeSizeTest, AnEncodedPictureIsShownAsItWas) {
   }
   const std::unique_ptr<IVideoCodec> decoder = CreatePlatformVideoCodec();
   ASSERT_TRUE(decoder->ConfigureDecoder());
-  ExpectTheQuarterFrame(LastShown(*decoder, units), width, height);
+  ExpectTheQuarterFrame(DecodeAll(*decoder, units), width, height);
 }
 
 INSTANTIATE_TEST_SUITE_P(Sizes, VideoCodecDecodeSizeTest,
@@ -143,8 +159,9 @@ TEST(VideoCodecDecodeTest, APictureLargerThanTheLargestSentIsNotShown) {
   }
   const std::unique_ptr<IVideoCodec> decoder = CreatePlatformVideoCodec();
   ASSERT_TRUE(decoder->ConfigureDecoder());
-  EXPECT_FALSE(LastShown(*decoder, larger));
-  ExpectTheQuarterFrame(LastShown(*decoder, sent), 640, 360);
+  const Decoded refused = DecodeAll(*decoder, larger);
+  EXPECT_FALSE(refused.last) << refused.each;
+  ExpectTheQuarterFrame(DecodeAll(*decoder, sent), 640, 360);
 }
 
 } // namespace
